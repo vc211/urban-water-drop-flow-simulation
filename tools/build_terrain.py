@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np, rasterio, shapely
 import pyarrow.compute as pc, pyarrow.dataset as ds, pyarrow.fs as pafs, pyarrow.parquet as pq
 from pyproj import Transformer
-from rasterio.features import rasterize
+from rasterio.features import rasterize, shapes
 from rasterio.transform import from_origin
 from rasterio.windows import from_bounds
 from scipy import ndimage as nd
@@ -74,9 +74,9 @@ def overture(path):
     g = shapely.transform(g, lambda a: np.column_stack(to_xy.transform(a[:, 0], a[:, 1])))
     return list(zip(rows, g))
 
-with ThreadPoolExecutor(4) as ex:
-    roads, blds, water, land = ex.map(overture, ["theme=transportation/type=segment", "theme=buildings/type=building",
-                                                 "theme=base/type=water", "theme=base/type=land_use"])
+with ThreadPoolExecutor(5) as ex:
+    roads, blds, water, land, areas_named = ex.map(overture, ["theme=transportation/type=segment", "theme=buildings/type=building",
+                                                 "theme=base/type=water", "theme=base/type=land_use", "theme=divisions/type=division"])
 print("overture:", len(roads), "segments", len(blds), "buildings", len(water), "water", len(land), "land use")
 
 # ---------- ground surface from the 5th percentile ----------
@@ -110,7 +110,7 @@ def burn(gs, touch=False, dtype="uint8"):
 carriage = [(r, g, WIDTH[r["class"]]) for r, g in roads
             if r["subtype"] == "road" and r["class"] in WIDTH and g.intersects(box)
             and not any(f and "is_tunnel" in (f.get("values") or []) for f in (r.get("road_flags") or []))]
-road = burn([g.buffer(w / 2, cap_style="flat") for _, g, w in carriage], True) > 0
+road = burn([g.buffer(w / 2) for _, g, w in carriage]) > 0        # cell centres only, so streets do not eat into buildings
 main_names = sorted({(r["names"] or {}).get("primary") for r, _, _ in carriage} - {None})
 names = [""] + main_names[:254]
 name = burn([(g.buffer(w / 2 + 1), names.index(r["names"]["primary"])) for r, g, w in sorted(carriage, key=lambda t: t[2])
@@ -206,13 +206,59 @@ json.dump(dict(name=A.name, n=N, dx=DX, base=base, centre=[round(lon, 5), round(
                z=b64(np.round((zz - base) * 200).astype("<u2")), surf=rle(surf), road=rle(name), bld=rle(bid.astype("<u2"))),
           open(out / "terrain.json", "w"))
 def ring(g):
-    g = g.simplify(.6); g = max(g.geoms, key=lambda q: q.area) if g.geom_type == "MultiPolygon" else g
+    g = g.simplify(.08); g = max(g.geoms, key=lambda q: q.area) if g.geom_type == "MultiPolygon" else g
     a = np.array(g.exterior.coords)[:-1]
     return np.round(np.column_stack([a[:, 0] - X0, Y1 - a[:, 1]]) * 10).astype(int).ravel().tolist()
 def tall(r, g):         # mapped height or floors where known, otherwise a typical value for the footprint
     return r.get("height") or 3.2 * (r.get("num_floors") or (2 if g.area < 60 else 3 if g.area < 500 else 4))
 line = lambda g: np.round(np.column_stack([np.array(g.coords)[:, 0] - X0, Y1 - np.array(g.coords)[:, 1]]), 1).ravel().tolist()
-json.dump(dict(buildings=[[round(tall(r, g), 1)] + ring(g) for r, g in B],
+# Drawn buildings must agree with the grid: trim them to stay 1 m or more clear of the space where a drop can be.
+# (sim.js keeps the drop CLEAR = 1.15 m away from building cells.)
+open_cells = shapely.union_all([shapely.geometry.shape(s) for s, v in shapes((surf != BUILDING).astype("uint8"), transform=T) if v == 1])
+shapely.prepare(open_cells); lanes = open_cells.buffer(-1.0, quad_segs=2); parts = shapely.get_parts(lanes); tree = shapely.STRtree(parts)
+def solid_parts(g):
+    near = parts[tree.query(g, predicate="intersects")]
+    near = [q.intersection(g.buffer(2).envelope) for q in near]
+    out = []
+    def split(q):                                          # no holes in the output format: cut a ring-shaped building in two
+        for q in shapely.get_parts(q):
+            if q.geom_type != "Polygon" or q.area < 10 or q.buffer(-1.1).is_empty: continue      # skip slivers
+            if q.interiors:
+                x = q.interiors[0].centroid.x; a, b, c, d = q.bounds
+                split(q.intersection(shapely.box(a, b, x, d))); split(q.intersection(shapely.box(x, b, c, d)))
+            else: out.append(q)
+    split(g.difference(shapely.union_all(near)) if near else g)
+    return sorted(out, key=lambda q: -q.area)
+drawn, extra = [], []
+for r, g in B:
+    ps, t = solid_parts(g), round(tall(r, g), 1)
+    drawn.append([t] + ring(ps[0]) if ps else [t]); extra += [[t] + ring(q) for q in ps[1:]]
+
+# ---------- names for the map ----------
+labels, seen = [], set()
+def label(kind, text, p, rank):
+    key = "sewage" if "Sewage" in text else text.lower().replace(" ", "")
+    if text.isascii() and key not in seen and box.buffer(-25).contains(p): seen.add(key); labels.append([kind, text, round(p.x - X0), round(Y1 - p.y), rank])
+nm = lambda r: (r["names"] or {}).get("primary")
+for r, g in sorted(water, key=lambda t: -t[1].area):
+    if nm(r) and "Polygon" in g.geom_type and r["class"] in still and 5e3 < g.area < 1e8 and g.intersects(box): label("water", nm(r), g.intersection(box).representative_point(), 0)
+BIG = {"golf", "military", "developed", "education", "medical", "park", "recreation"}
+for r, g in sorted(land, key=lambda t: -t[1].area):
+    if nm(r) and r["subtype"] in BIG and 2.5e4 < g.area < 1e7 and g.intersects(box) and g.intersection(box).area > 1.5e4: label("place", nm(r), g.intersection(box).representative_point(), 1)
+for r, g in areas_named:
+    if nm(r) and g.geom_type == "Point": label("area", nm(r), g, 1 if r["subtype"] == "locality" else 2)
+length = {}
+for r, g, w in carriage:
+    if nm(r) and w >= 9: length.setdefault(nm(r), []).append(g.intersection(box))
+for k, gs in sorted(length.items(), key=lambda t: -sum(g.length for g in t[1]))[:8]:
+    if sum(g.length for g in gs) > 250: label("road", k, max(gs, key=lambda g: g.length).interpolate(.5, normalized=True), 3)
+minor = {}
+for r, g, w in carriage:
+    if nm(r) and w < 9: minor.setdefault(nm(r), []).append(g.intersection(box))
+for k, gs in minor.items():                                # small streets, shown only when zoomed in
+    if sum(g.length for g in gs) > 80: label("street", k, max(gs, key=lambda g: g.length).interpolate(.5, normalized=True), 4)
+print("labels:", ", ".join(f"{k[1]} ({k[0]})" for k in labels))
+json.dump(dict(labels=labels, buildings=drawn + extra,
                roads=[[w, names.index((r["names"] or {}).get("primary") or "") if ((r["names"] or {}).get("primary") or "") in names else 0] + line(g)
                       for r, g, w in carriage if g.geom_type == "LineString"]),
           open(out / "scene.json", "w"), separators=(",", ":"))

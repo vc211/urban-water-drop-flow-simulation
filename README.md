@@ -17,10 +17,13 @@ No build step. It must be served over http, not opened as a file.
 - Good cells are lightly smoothed (one-cell Gaussian; 0.2 m RMS change) to suppress noise, then resampled to 3 m.
 - Kerbs (15 cm), drain depth (1.8 m, always running downhill) and street inlets are typical values, not surveyed. False pits deeper than 8 cm are filled.
 
+Place names on the map come from Overture (divisions, land use, water and main roads).
+
 ## Physics
 - 2D shallow water, local-inertial form (Bates, Horritt & Fewtrell 2010), Manning friction, rain, soaking by surface type.
 - Speed breakers and walls are crest heights on cell edges (broad-crested weir law), so a 10 cm bump works on a 3 m grid.
 - The drop is a parcel carried by the flow. It ends when it reaches the lake or the edge, sits still for 4 minutes, or is more likely than not to have soaked in.
+- The drop never enters a building: building cells are solid, it keeps 1.15 m from walls, drawn outlines are trimmed to match the grid, and pipes are routed under streets and open ground. A test checks this against the drawn outlines.
 - Not modelled: eddies and momentum advection, splashes, evaporation, real pipe networks, water entering from outside the area.
 
 This is for awareness. It is not a flood forecast.

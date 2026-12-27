@@ -5,7 +5,7 @@
 const END = 1500, LAND = 480;           // seconds of storm; the drop lands after 8 minutes
 const pct = (a, b) => b ? Math.round(100 * (b - a) / b) : 0;
 const LEVELS = [
-  { id: 'litter', title: 'Clear the way', theme: 'Litter and blocked drains', win: [300, 30, 170, 170], rain: 70, clog: .95, drop: [1098, 330],
+  { id: 'litter', title: 'Clear the way', theme: 'Litter and blocked drains', win: [300, 30, 170, 170], rain: 55, clog: .95, drop: [1098, 330],
     tools: { clean: 6 }, target: 30,
     brief: 'Every drain inlet here is choked with litter. Your crew can clear 6 before the storm.',
     goal: 'Cut deep street flooding by 30%.',
@@ -21,7 +21,7 @@ const LEVELS = [
     score: (m, b) => { const c = m.caught - b.caught; return { win: c >= 70, rows: [['Rain caught or soaked in', b.caught, m.caught, 'm³', 1], ['Water still on the streets', b.street, m.street, 'm³', -1], ['Rain lost downstream', b.gone, m.gone, 'm³', -1]],
       line: `${Math.max(0, Math.round(c))} m³ extra caught. You needed 70.` }; },
     pledges: ['I will ask about a recharge pit where I live.', 'I will keep one patch of soil unpaved.', 'I will store roof water this monsoon.'] },
-  { id: 'neighbour', title: 'Good neighbour', theme: 'Flood-safe building', win: [420, 15, 170, 180], rain: 60, clog: .95, drop: [1567, 127], home: 1564,
+  { id: 'neighbour', title: 'Good neighbour', theme: 'Flood-safe building', win: [420, 15, 170, 180], rain: 60, clog: .95, drop: [1567, 127], home: 1600,
     tools: { wall: 4, clean: 8, garden: 2 }, target: 0,
     brief: 'The marked home floods in every big storm. A wall is the quick fix, but the water has to go somewhere.',
     goal: 'Keep the home’s doorstep dry without making water deeper at any other home.',

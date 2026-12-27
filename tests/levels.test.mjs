@@ -5,15 +5,26 @@ const rle = ([v, c], T) => { v = new T(buf(v)); c = new Uint32Array(buf(c)); con
 const z = Float32Array.from(new Uint16Array(buf(m.z)), v => v / 200), surf = rle(m.surf, Uint8Array), bld = rle(m.bld, Uint16Array), all = S.placeInlets({ w: n, h: n, dx: 3, z, surf });
 function run(G, act) {
   const [x, y, w, h] = G.win, cut = a => { const o = new a.constructor(w * h); for (let r = 0; r < h; r++) o.set(a.subarray((y + r) * n + x, (y + r) * n + x + w), r * w); return o; }, at = i => { const X = i % n - x, Y = (i / n | 0) - y; return X > 0 && Y > 0 && X < w - 1 && Y < h - 1 ? Y * w + X : -1; };
-  const s = new S.Sim({ w, h, dx: 3, z: cut(z), surf: cut(surf), bld: cut(bld), inlets: all.map(k => ({ ...k, clog: G.clog, cell: at(k.cell), out: at(k.out) })).filter(k => k.cell >= 0 && k.out >= 0) });
+  const s = new S.Sim({ w, h, dx: 3, z: cut(z), surf: cut(surf), bld: cut(bld), x0: x * 3, y0: y * 3, inlets: all.map(k => ({ ...k, clog: G.clog, cell: at(k.cell), out: at(k.out) })).filter(k => k.cell >= 0 && k.out >= 0) });
   act?.(s, w); s.rain = G.rain; s.run(D.END); assert.ok(Math.abs(s.balance()) < 1e-6 * s.vol.rain, 'volume balance');
   const r = s.summary(); r.homes = s.homes(); r.caught = r.soaked; for (let i = 0; i < s.N; i++) if (s.surf[i] >= S.GARDEN) r.caught += s.d[i] * 9; return r;
 }
 const nearest = (X, Y, c) => (s, w) => s.inlets.map(k => [Math.hypot(k.cell % w - X, (k.cell / w | 0) - Y), k]).sort((a, b) => a[0] - b[0]).slice(0, c).forEach(a => { a[1].clog = 0; });
 const put = l => s => l.forEach(([type, x, y, ang, len]) => s.add({ type, x: x * 3 + 1.5, y: y * 3 + 1.5, ang, len })), pick = l => (s, w) => l.forEach(q => nearest(...q, 1)(s, w));
 const PLAY = {
-  litter: { good: pick([[75, 12], [46, 59], [60, 79], [70, 105], [65, 119], [95, 120]]), careless: pick([[10, 5], [150, 30], [100, 20], [150, 140], [30, 130], [120, 60]]) },
+  litter: { good: pick([[69, 105], [60, 120], [64, 120], [46, 102], [89, 90], [99, 88]]), careless: pick([[10, 5], [150, 30], [100, 20], [150, 140], [30, 130], [120, 60]]) },
   catch: { good: put([['garden', 133, 60], ['garden', 86, 100], ['garden', 78, 130], ['pit', 66, 80], ['pit', 76, 92], ['pave', 84, 115], ['pave', 80, 122]]), careless: put([['garden', 10, 20], ['garden', 40, 60], ['garden', 60, 20], ['pit', 30, 110], ['pit', 160, 130], ['pave', 20, 60], ['pave', 60, 30]]) },
-  neighbour: { good: nearest(42, 38, 8), careless: put([['wall', 33.5, 42.5, Math.PI / 2, 21], ['wall', 39.5, 42.5, Math.PI / 2, 21], ['wall', 36.5, 39.5, 0, 21], ['wall', 36.5, 45.5, 0, 21]]) },
+  neighbour: { good: nearest(31, 35, 8), careless: put([['wall', 27.5, 38, Math.PI / 2, 18], ['wall', 34.5, 38, Math.PI / 2, 18], ['wall', 31, 35.5, 0, 24], ['wall', 31, 40.5, 0, 24]]) },
 };
 for (const id in PLAY) test(`level ${id} is fair`, () => { const G = D.LEVELS.find(l => l.id === id), b = run(G), go = f => G.score(f ? run(G, f) : b, b, G); assert.equal(go().win, false, 'no action must not win'); const g = go(PLAY[id].good), c = go(PLAY[id].careless); assert.ok(g.win, g.line); assert.ok(!c.win, c.line); console.log(id, '| good:', g.line, '| careless:', c.line); });
+
+test('drops never pass through a drawn building, on the surface or in a pipe', () => {
+  const polys = JSON.parse(fs.readFileSync(new URL('../web/data/scene.json', import.meta.url))).buildings.map(b => { const p = []; for (let i = 1; i < b.length; i += 2) p.push([b[i] / 10, b[i + 1] / 10]); return p; }), tiles = new Map();
+  polys.forEach(p => { const X = p.map(q => q[0]), Y = p.map(q => q[1]); for (let a = Math.floor(Math.min(...X) / 30); a <= Math.max(...X) / 30; a++) for (let b = Math.floor(Math.min(...Y) / 30); b <= Math.max(...Y) / 30; b++) { const k = a + ',' + b; tiles.has(k) ? tiles.get(k).push(p) : tiles.set(k, [p]); } });
+  const inside = (x, y) => (tiles.get(`${x / 30 | 0},${y / 30 | 0}`) || []).some(p => { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i][1] > y) !== (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c; });
+  const [x, y, w, h] = [300, 30, 170, 170], cut = a => { const o = new a.constructor(w * h); for (let r = 0; r < h; r++) o.set(a.subarray((y + r) * n + x, (y + r) * n + x + w), r * w); return o; }, at = i => { const X = i % n - x, Y = (i / n | 0) - y; return X > 0 && Y > 0 && X < w - 1 && Y < h - 1 ? Y * w + X : -1; };
+  const s = new S.Sim({ w, h, dx: 3, x0: x * 3, y0: y * 3, z: cut(z), surf: cut(surf), bld: cut(bld), inlets: all.map(k => ({ ...k, cell: at(k.cell), out: at(k.out) })).filter(k => k.cell >= 0 && k.out >= 0) }); s.rain = 70; s.run(400);
+  const drops = []; let seed = 5; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647; for (let i = 0; i < 150; i++) { s.placeDrop((10 + rnd() * 150) * 3, (10 + rnd() * 130) * 3); drops.push(s.drop); }
+  const seen = { flow: 0, pipe: 0 }; let bad = 0; while (s.t < 1000) { const dt = s.step(); for (const p of drops) if (p.state !== 'done') { s.drop = p; s.moveDrop(dt); if (p.state !== 'done') { seen[p.state]++; if (inside(p.x + x * 3, p.y + y * 3)) bad++; } } s.drop = null; }
+  assert.ok(seen.flow > 5000 && seen.pipe > 300); assert.equal(bad, 0);
+});

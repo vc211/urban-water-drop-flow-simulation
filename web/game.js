@@ -54,17 +54,21 @@ function grid(x0, y0, w, h, step, sink) {        // vertices at cell centres
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(new THREE.BufferAttribute(ix, 1)); g.computeVertexNormals(); return g;
 }
 function buildings() {
-  const P = [], C = [], tint = ['#f2c9a1', '#f6e3b4', '#e9a48e', '#a9d3c4', '#f4b9c4', '#efe9dc', '#c7d98f', '#d9b8dd'].map(c => new THREE.Color(c).convertSRGBToLinear()), v2 = (x, y) => new THREE.Vector2(x, y);
+  const P = [], C = [], A = [], tint = ['#f2c9a1', '#f6e3b4', '#e9a48e', '#a9d3c4', '#f4b9c4', '#efe9dc', '#c7d98f', '#d9b8dd'].map(c => new THREE.Color(c).convertSRGBToLinear()), v2 = (x, y) => new THREE.Vector2(x, y);
   scenery.buildings.forEach((b, id) => {
     const pts = []; for (let i = 1; i < b.length; i += 2) pts.push(v2(b[i] / 10, b[i + 1] / 10)); if (pts.length < 3) return; if (THREE.ShapeUtils.area(pts) < 0) pts.reverse();
-    let lo = 1e9; for (const p of pts) lo = Math.min(lo, zAt(p.x, p.y)); const y0 = lo * VE - 2, y1 = lo * VE + b[0] * 1.15, me = home === id + 1, c = me ? new THREE.Color('#ff4f8b').convertSRGBToLinear() : tint[(id * 7 + (id >> 3)) % tint.length], H = half();
-    const put = (x, y, z, s) => { P.push(x - H, y, z - H); C.push(c.r * s, c.g * s, c.b * s); };
+    let lo = 1e9; for (const p of pts) lo = Math.min(lo, zAt(p.x, p.y)); const y0 = lo * VE - 2, y1 = lo * VE + b[0] * 1.15, me = home === id + 1, mid = pts.reduce((s, p) => [s[0] + p.x / pts.length, s[1] + p.y / pts.length], [0, 0]), c = me ? new THREE.Color('#ff4f8b').convertSRGBToLinear() : tint[(id * 7 + (id >> 3)) % tint.length], H = half();
+    const put = (x, y, z, s) => { P.push(x - H, y, z - H); A.push(mid[0] - H, y0, mid[1] - H); C.push(c.r * s, c.g * s, c.b * s); };
     for (let i = 0; i < pts.length; i++) { const a = pts[i], q = pts[(i + 1) % pts.length], s = .55 + .3 * Math.abs((q.y - a.y) / (a.distanceTo(q) || 1)); for (const [p, y] of [[a, y0], [a, y1], [q, y0], [q, y0], [a, y1], [q, y1]]) put(p.x, y, p.y, y === y0 ? s * .72 : s); }
     for (const f of THREE.ShapeUtils.triangulateShape(pts, [])) for (const j of [f[0], f[2], f[1]]) put(pts[j].x, y1, pts[j].y, 1);
   });
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); return g;
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.setAttribute('foot', new THREE.Float32BufferAttribute(A, 3)); return g;
 }
-let bmesh; function drawBuildings() { if (bmesh) { scene.remove(bmesh); bmesh.geometry.dispose(); } bmesh = mesh(buildings(), new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })); }
+/* Buildings close to the drop sink to a low footprint, so the street it is really on stays in view. */
+const cut = { value: new THREE.Vector3(0, 0, 0) }, walls = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+walls.onBeforeCompile = s => { s.uniforms.cut = cut; s.vertexShader = 'attribute vec3 foot;uniform vec3 cut;\n' + s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+  float low = cut.z * (1. - smoothstep(55., 120., distance(foot.xz, cut.xy))); transformed.y = mix(transformed.y, min(transformed.y, foot.y + 3.6), low);`); };
+let bmesh; function drawBuildings() { if (bmesh) { scene.remove(bmesh); bmesh.geometry.dispose(); } bmesh = mesh(buildings(), walls); }
 function trees() {
   const at = []; for (let k = 0; k < 60000 && at.length < 1700; k++) { const i = rnd() * map.n * map.n | 0, s = map.surf[i]; if ((s === 2 && rnd() < .3) || (s === 0 && rnd() < .12)) at.push(i); }
   const crown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), lam({ color: '#fff', flatShading: true }), at.length), trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(.25, .35, 1, 5), lam({ color: '#6b4a36' }), at.length), M = new THREE.Matrix4(), c = new THREE.Color();
@@ -96,7 +100,7 @@ function props() {
   for (const s of [-1, 1]) { ball(.62, white, s * .85, .35, 2.15); ball(.32, dark, s * .85, .35, 2.65); } const mouth = new THREE.Mesh(new THREE.TorusGeometry(.5, .11, 6, 14, Math.PI), dark); mouth.rotation.z = Math.PI; mouth.position.set(0, -.55, 2.45); face.add(mouth); dropObj.add(face); dropObj.face = face;
   const lamp = new THREE.DirectionalLight('#fff', .8); lamp.position.set(-1, 2, 1); topScene.add(lamp); dropObj.visible = false; topScene.add(dropObj);
   ring = mesh(new THREE.RingGeometry(4.2, 5.4, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ff4f8b', depthTest: false, transparent: true, opacity: .9 })); ring.renderOrder = 6; ring.visible = false;
-  const tg = new THREE.BufferGeometry(); tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3000 * 3), 3)); trail = new THREE.Line(tg, new THREE.LineBasicMaterial({ color: '#ff4f8b', depthTest: false, transparent: true, opacity: .9 })); trail.frustumCulled = false; trail.renderOrder = 4; scene.add(trail);
+  const tg = new THREE.BufferGeometry(); tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6000 * 3), 3)); trail = new THREE.Line(tg, new THREE.LineBasicMaterial({ color: '#ff4f8b' })); trail.frustumCulled = false; trail.renderOrder = 4; scene.add(trail);
 }
 function moveTracers(dt) {
   const p = tracers.geometry.attributes.position.array, on = !!flow && phase === 'run'; tracers.visible = on; if (!on) return; const [x0, y0, W, H] = win, m = map.dx, R = Math.min(320, cam.d * .8);
@@ -120,7 +124,8 @@ function drawItem(o) {
   g.position.copy(pos(o.x, o.y, .2)); if (o.type === 'pave') { const e = 5, sx = Math.atan((zAt(o.x + e, o.y) - zAt(o.x - e, o.y)) * VE / (2 * e)), sy = Math.atan((zAt(o.x, o.y + e) - zAt(o.x, o.y - e)) * VE / (2 * e)); g.rotation.set(-sy, 0, sx); } decor.add(g); return g;
 }
 function drawMarks() {
-  marks.clear(); if (!L || !win) return; const [x, y, w, h] = win, list = inlets.filter(k => k.x > x * 3 + 3 && k.y > y * 3 + 3 && k.x < (x + w - 1) * 3 && k.y < (y + h - 1) * 3);
+  marks.clear(); (phase === 'plan' ? topScene : scene).add(marks);        // on top only while planning
+  if (!L || !win) return; const [x, y, w, h] = win, list = inlets.filter(k => k.x > x * 3 + 3 && k.y > y * 3 + 3 && k.x < (x + w - 1) * 3 && k.y < (y + h - 1) * 3);
   const make = (l, geo, color, up) => { const m = new THREE.InstancedMesh(geo, lam({ color, flatShading: true }), l.length), M = new THREE.Matrix4(); l.forEach((k, i) => { const p = pos(k.x, k.y, up); m.setMatrixAt(i, M.makeTranslation(p.x, p.y, p.z)); }); marks.add(m); };
   const bad = list.filter(k => k.clog > .5), ok = list.filter(k => k.clog <= .5); make(ok, new THREE.BoxGeometry(3.6, .5, 3.6), '#134e4a', .2); make(ok, new THREE.BoxGeometry(2.6, .7, .7), '#4fd8ee', .3);
   make(bad, new THREE.BoxGeometry(4.4, .6, 4.4), '#3a2b33', .3); make(bad, new THREE.TetrahedronGeometry(2.9), '#ff4f8b', 1.7); make(bad, new THREE.OctahedronGeometry(1.3), '#ffe9f1', 2.8);
@@ -173,7 +178,7 @@ for (const w of [me, other]) w.onerror = () => { $('load').hidden = false; $('lo
 const show = (...on) => { for (const i of ['menu', 'brief', 'plan', 'hud', 'why', 'ctl', 'cam', 'over', 'results', 'about']) $(i).hidden = !on.includes(i); };
 function menu() {
   phase = 'menu'; L = null; playing = false; me.postMessage({ type: 'pause' }); other.postMessage({ type: 'pause' }); decor.clear(); marks.clear(); dropObj.visible = ring.visible = rain.visible = trail.visible = false; if (home) { home = null; drawBuildings(); } setDepth(new Float32Array(win[2] * win[3]));
-  const s = store.get(), won = s.won || {}; $('cards').innerHTML = LEVELS.map(l => `<button data-l="${l.id}"><b>${l.title}</b><span>${l.theme}</span>${won[l.id] ? '<i>Done</i>' : ''}</button>`).join(''); show('menu'); Object.assign(cam, { tx: 1150, ty: 640, td: 900, te: .62 });
+  const s = store.get(), won = s.won || {}; $('cards').innerHTML = LEVELS.map(l => `<button data-l="${l.id}"><b>${l.title}</b><span>${l.theme}</span>${won[l.id] ? '<i>Done</i>' : ''}</button>`).join(''); show('menu'); Object.assign(cam, { tx: 1420, ty: 1330, td: 1150, te: .6 });
 }
 $('cards').onclick = e => { const b = e.target.closest('[data-l]'); if (b) open(b.dataset.l); };
 function open(id, keep) {
@@ -183,7 +188,7 @@ function open(id, keep) {
   $('bTitle').textContent = L.title; $('bText').textContent = L.brief; $('bGoal').textContent = L.goal; $('bHint').textContent = L.hint; $('gather').hidden = id === 'free'; $('gather').disabled = true; $('gather').textContent = 'Replaying last storm…'; $('gather').setAttribute('aria-pressed', false);
   if (id !== 'free') other.postMessage({ type: 'start', win: L.win, rain: L.rain, clog: L.clog, items: [], drop: L.drop, land: LAND, end: END, quiet: true });
   $('guess').innerHTML = '<span>Where will it end up?</span>' + Object.entries(GUESS).filter(([k]) => k !== 'drain').map(([k, t]) => `<button data-g="${k}" aria-pressed="false">${t}</button>`).join('') + '<button class="go" id="start">Start the storm</button>'; $('guess').hidden = false;
-  drawTools(); say(TOOL[tool][1]); show('brief', 'plan', 'cam'); const c = [(win[0] + win[2] / 2) * 3, (win[1] + win[3] / 2) * 3]; if (h) { const b = scenery.buildings[h - 1]; c[0] = b[1] / 10; c[1] = b[2] / 10; } Object.assign(cam, { tx: c[0], ty: c[1] + 20, td: h ? 330 : 470, te: .95, ta: .25 });
+  drawTools(); say(TOOL[tool][1]); show('brief', 'plan', 'cam'); const c = [(win[0] + win[2] / 2) * 3, (win[1] + win[3] / 2) * 3]; if (h) { const b = scenery.buildings[h - 1]; c[0] = b[1] / 10; c[1] = b[2] / 10; } Object.assign(cam, { tx: c[0], ty: c[1] + 20, td: h ? 330 : 470, te: .95, ta: .25, a: .25 });
 }
 function drawTools() {
   $('tools').innerHTML = [...(phase === 'run' ? [] : ['drop']), ...Object.keys(L.tools)].map(t => `<button data-t="${t}" aria-pressed="${t === tool}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${ICON[t]}"/></svg>${TOOL[t][0]}${t !== 'drop' && L.tools[t] < 99 ? `<span class="num">${left(t)}</span>` : ''}</button>`).join('') + (phase === 'run' ? '' : `<button data-t="undo" ${items.length ? '' : 'disabled'}>Undo</button>`);
@@ -194,17 +199,26 @@ $('gather').onclick = () => { showPeak = !showPeak; $('gather').setAttribute('ar
 $('back').onclick = menu;
 function start() {
   $('ctl').style.bottom = '';
-  phase = 'run'; story = []; path = []; entered = false; lastWhy = lastRoad = ''; mine = null; wantResults = false; showPeak = false; following = true; $('follow').setAttribute('aria-pressed', true); $('pause').textContent = 'Pause'; ring.visible = false; dropObj.visible = false; playing = true; rain.visible = !calm; trail.visible = true; trail.geometry.setDrawRange(0, 0);
+  phase = 'run'; drawMarks(); story = []; path = []; steps = []; at = null; entered = false; lastWhy = lastRoad = ''; mine = null; wantResults = false; showPeak = false; following = true; $('follow').setAttribute('aria-pressed', true); $('pause').textContent = 'Pause'; ring.visible = false; dropObj.visible = false; playing = true; rain.visible = !calm; trail.visible = true; trail.geometry.setDrawRange(0, 0);
   me.postMessage({ type: 'speed', speed: speedX }); me.postMessage({ type: 'start', win: win.slice(), rain: L.rain, clog: L.clog, items, drop: dropAt, land: L.id === 'free' ? 360 : LAND, end: END, free: L.id === 'free' });
-  show('hud', 'why', 'ctl', 'cam'); $('addBtn').hidden = L.id !== 'free'; $('addBtn').setAttribute('aria-pressed', false); $('why').textContent = 'The storm builds. Streets start to run.'; Object.assign(cam, { tx: dropAt[0], ty: dropAt[1], td: 230, te: .95 });
+  show('hud', 'why', 'ctl', 'cam'); $('addBtn').hidden = L.id !== 'free'; $('addBtn').setAttribute('aria-pressed', false); $('why').textContent = 'The storm builds. Streets start to run.'; Object.assign(cam, { tx: dropAt[0], ty: dropAt[1], td: 170, te: 1.02 });
+}
+/* The drop on screen walks through every position the simulation gave, so it never cuts a corner across a building. */
+let steps = [], at = null, fall = 0;
+function mark() { const q = path[path.length - 1]; if (q && Math.hypot(q[0] - at[0], q[1] - at[1]) < .8) return; path.push([at[0], at[1]]); if (path.length > 6000) return; const v = pos(at[0], at[1], 1 + at[2] * DEEP), a = trail.geometry.attributes.position; a.setXYZ(path.length - 1, v.x, v.y, v.z); a.needsUpdate = true; trail.geometry.setDrawRange(0, path.length); }
+function walk(dt) {
+  if (!at) return; let left = 0, q = at; for (const s of steps) { left += Math.hypot(s[0] - q[0], s[1] - q[1]); q = s; }
+  let go = left * (1 - Math.exp(-dt * 8)) + .02;
+  while (steps.length) { const s = steps[0], D = Math.hypot(s[0] - at[0], s[1] - at[1]); if (D <= go) { at = s; steps.shift(); go -= D; mark(); } else { at = [at[0] + (s[0] - at[0]) * go / D, at[1] + (s[1] - at[1]) * go / D, s[2]]; break; } }
+  fall *= Math.exp(-dt * 6); dropObj.position.copy(pos(at[0], at[1], 2.6 * dropObj.scale.y + at[2] * DEEP + fall));
 }
 let lastWhy = '', lastRoad = '', whyAt = 0, turn = { s: '', d: 0, t: 0 };
 const mins = t => `${t / 60 | 0}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 function note(t, s) { if (story.length < 60) story.push([t, s]); }
 function frame(m) {
   $('hTime').textContent = mins(m.t); const p = m.drop; if (!p) { $('hSurf').textContent = 'the way down'; for (const i of ['hDepth', 'hSlope', 'hDist']) $(i).textContent = '–'; return; }
-  const street = map.names[map.road[cellAt(p.x, p.y)]]; dropObj.visible = true; dropObj.goal = pos(p.x, p.y, 4.6 + p.depth * DEEP); dropObj.pipe = p.state === 'pipe'; dropObj.v = [p.u, p.v]; if (!path.length) { dropObj.position.copy(dropObj.goal); dropObj.position.y += 70; lastRoad = street; turn = { s: street, d: 0, t: 0 }; note(p.age, `Landed on ${street || SURF[p.surf]}.`); }
-  const q = path[path.length - 1]; if (!q || Math.hypot(q[0] - p.x, q[1] - p.y) > 2) { path.push([p.x, p.y]); if (path.length <= 3000) { const v = pos(p.x, p.y, 1.2), a = trail.geometry.attributes.position; a.setXYZ(path.length - 1, v.x, v.y, v.z); a.needsUpdate = true; trail.geometry.setDrawRange(0, path.length); } }
+  const street = map.names[map.road[cellAt(p.x, p.y)]]; dropObj.visible = true; for (let i = 0; i < p.trail.length; i += 2) steps.push([p.trail[i], p.trail[i + 1], p.depth]); if (!steps.length) steps.push([p.x, p.y, p.depth]); dropObj.pipe = p.state === 'pipe'; dropObj.v = [p.u, p.v]; if (!path.length) { at = steps[0].slice(); fall = calm ? 0 : 70; lastRoad = street; turn = { s: street, d: 0, t: 0 }; note(p.age, `Landed on ${street || SURF[p.surf]}.`); }
+  if (!path.length) mark();
   $('hSpeed').textContent = p.speed.toFixed(1); $('hDepth').textContent = p.depth < .01 ? `${(p.depth * 1000).toFixed(0)} mm` : `${(p.depth * 100).toFixed(0)} cm`; $('hSlope').textContent = `${(p.slope * 100).toFixed(1)}%`; $('hDist').textContent = `${p.dist.toFixed(0)} m`; $('hSurf').textContent = p.state === 'pipe' ? 'a pipe' : street && p.surf === 1 ? street : SURF[p.surf];
   if (street && p.surf === 1 && p.state === 'flow') { if (street !== turn.s) turn = { s: street, d: p.dist, t: p.age }; if (street !== lastRoad && p.dist - turn.d > 18) { lastRoad = street; if (turn.d > 5) note(turn.t, `Turned into ${street}.`); } }
   const now = performance.now(); if (p.why !== lastWhy && (now - whyAt > 1400 || ['inlet', 'held', 'over', 'garden', 'pit'].includes(p.why))) { lastWhy = p.why; whyAt = now; $('why').textContent = WHY[p.why] || ''; if (['inlet', 'outfall', 'held', 'over', 'garden', 'pave', 'pit', 'pool'].includes(p.why)) { const s = WHY[p.why]; if (!story.slice(-3).some(a => a[1] === s)) note(p.age, s); } }
@@ -252,15 +266,32 @@ cv.onkeydown = e => { const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowU
 let t0 = performance.now(), frames = 0; const tmp = new THREE.Vector3();
 function loop(now) {
   requestAnimationFrame(loop); const dt = Math.min(.1, (now - t0) / 1000); t0 = now; frames++; const e = 1 - Math.exp(-dt * 5);
-  if (dropObj.visible && phase === 'run' && dropObj.goal) { dropObj.position.lerp(dropObj.goal, 1 - Math.exp(-dt * 9)); const s = (dropObj.pipe ? .5 : 1) * Math.max(1, cam.d / 170); dropObj.scale.setScalar(dropObj.scale.x + (s - dropObj.scale.x) * e); if (following) { cam.tx = dropObj.position.x + half(); cam.ty = dropObj.position.z + half(); } }
+  const cutOn = at && (phase === 'run' || phase === 'look') ? 1 : 0; if (cutOn) cut.value.set(at[0] - half(), at[1] - half(), cut.value.z); cut.value.z += (cutOn - cut.value.z) * e;
+  if (dropObj.visible && phase === 'run' && at) { const s = (dropObj.pipe ? .45 : .7) * Math.max(1, cam.d / 210); walk(dt); dropObj.scale.setScalar(dropObj.scale.x + (s - dropObj.scale.x) * e); if (following) { cam.tx = dropObj.position.x + half(); cam.ty = dropObj.position.z + half(); } }
   if (phase === 'plan') dropObj.scale.setScalar(Math.max(1, cam.d / 170)); if (phase === 'menu' && !calm) cam.ta += dt * .03;
   cam.x += (cam.tx - cam.x) * e; cam.y += (cam.ty - cam.y) * e; cam.d += (cam.td - cam.d) * e; cam.a += (cam.ta - cam.a) * e; cam.e += (cam.te - cam.e) * e;
   tmp.copy(pos(Math.max(0, Math.min(2 * half(), cam.x)), Math.max(0, Math.min(2 * half(), cam.y)))); const c = Math.cos(cam.e) * cam.d; camera.position.set(tmp.x + Math.sin(cam.a) * c, tmp.y + Math.sin(cam.e) * cam.d, tmp.z + Math.cos(cam.a) * c); camera.lookAt(tmp);
   if (!calm && dropObj.visible) { const w = 1 + .05 * Math.sin(now / 160); dropObj.children[0].scale.set(1 / w, w, 1 / w); } dropObj.face.rotation.set(-cam.e * .55, cam.a, 0, 'YXZ'); ring.scale.setScalar(calm ? 1 : 1 + .15 * Math.sin(now / 300));
-  water.material.uniforms.time.value = calm ? 0 : now / 1000; if (rain.visible) { rain.position.set(tmp.x, tmp.y + 20 - (now * .16) % 40, tmp.z); } moveTracers(dt); renderer.clear(); renderer.render(scene, camera); renderer.clearDepth(); renderer.render(topScene, camera);
+  water.material.uniforms.time.value = calm ? 0 : now / 1000; if (rain.visible) { rain.position.set(tmp.x, tmp.y + 20 - (now * .16) % 40, tmp.z); } moveTracers(dt); placeLabels(); renderer.clear(); renderer.render(scene, camera); renderer.clearDepth(); renderer.render(topScene, camera);
+}
+/* ---------- names on the map ---------- */
+let tags = [], names = store.get().names !== false;
+function makeLabels() { $('names').innerHTML = scenery.labels.map(l => `<span class="${esc(l[0])}">${esc(l[1])}</span>`).join(''); tags = scenery.labels.map((l, i) => { const el = $('names').children[i]; return { el, p: pos(l[2], l[3], l[0] === 'road' || l[0] === 'street' ? 4 : l[0] === 'water' ? 3 : 26), rank: l[4], w: el.offsetWidth, h: el.offsetHeight }; }).sort((a, b) => a.rank - b.rank); setNames(); }
+function setNames() { $('names').hidden = !names; $('nm').setAttribute('aria-pressed', names); }
+$('nm').onclick = () => { names = !names; store.set({ names }); setNames(); };
+document.fonts?.ready.then(() => { for (const t of tags) { t.w = t.el.offsetWidth; t.h = t.el.offsetHeight; } });
+const lv = new THREE.Vector3();
+function placeLabels() {                       // most important first; a name that would overlap another is left out
+  if (!names) return; const W = innerWidth, H = innerHeight, used = [...document.querySelectorAll('.panel:not([hidden]),#cam:not([hidden])')].map(o => { const r = o.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; });
+  if (phase === 'menu') used.push([0, $('cards').parentElement.getBoundingClientRect().top - 10, W, H]); if (dropObj.visible) { lv.copy(dropObj.position).project(camera); const x = (lv.x + 1) / 2 * W, y = (1 - lv.y) / 2 * H; used.push([x - 26, y - 34, x + 26, y + 26]); }
+  for (const t of tags) {
+    if (!t.w) { t.w = t.el.offsetWidth; t.h = t.el.offsetHeight; } lv.copy(t.p).project(camera); const x = (lv.x + 1) / 2 * W, y = (1 - lv.y) / 2 * H, a = [x - t.w / 2 - 5, y - t.h - 4, x + t.w / 2 + 5, y + 4];
+    const on = lv.z < 1 && (t.rank < 4 || (cam.d < 330 && phase !== 'menu')) && a[0] > 0 && a[2] < W && a[1] > 0 && a[3] < H && t.p.distanceTo(camera.position) < Math.max(700, cam.d * 1.9) && !used.some(b => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]);
+    if (on) { used.push(a); t.el.style.transform = `translate(${(x - t.w / 2).toFixed(1)}px,${(y - t.h).toFixed(1)}px)`; } t.el.style.opacity = on ? 1 : 0;
+  }
 }
 function ready() {
-  props(); trees(); drawBuildings(); setWindow(LEVELS[0].win); Object.assign(cam, { x: 1150, y: 640, d: 1000 }); $('load').hidden = true; menu();
+  props(); trees(); drawBuildings(); makeLabels(); setWindow(LEVELS[0].win); Object.assign(cam, { x: 1420, y: 1330, d: 1300, a: 3.5, ta: 3.5 }); $('load').hidden = true; menu();
   const st = map.stats; $('aStats').textContent = `In this 2 km square, ${Math.round(st.p5_used * 100)}% of squares had a clear view of the ground. Where the band still saw a roof or tree, the height is filled from nearby P5 values and GEM-15’s bare-earth layer.`;
   const boot = d => { if (d && d.level && LEVELS.some(l => l.id === d.level)) { open(d.level, d.items || []); if (d.drop) { dropAt = d.drop; if (d.level === 'free') freeWindow(); showDrop(); } } requestAnimationFrame(loop); }, hot = window.claude?.hot; hot?.snapshot?.(() => ({ level: L && L.id, items, drop: dropAt })); hot?.ready ? hot.ready(boot) : boot(hot?.data);
 }
@@ -271,5 +302,5 @@ function ready() {
     const send = { n: map.n, dx: map.dx, z: map.z, surf: map.surf, bld: map.bld }; other.postMessage({ type: 'map', map: send }); me.postMessage({ type: 'map', map: send });
   } catch (e) { $('load').textContent = 'The map could not be loaded. Check your connection and reload.'; console.error(e); }
 })();
-window.__game = { cam, get state() { return { phase, items, base, mine, story, dropAt, win, frames, end: dropObj.end }; }, pick, screen(x, y) { const v = pos(x, y).project(camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; } };
+window.__game = { cam, get shown() { return at && at.slice(); }, get path() { return path; }, get state() { return { phase, items, base, mine, story, dropAt, win, frames, end: dropObj.end }; }, pick, screen(x, y) { const v = pos(x, y).project(camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; } };
 }
