@@ -32,3 +32,6 @@ Free play works anywhere GEM-15 has data (not China, Russia, Mongolia, Greenland
 
 ## Credits
 GEM-15, Google (CC BY 4.0). Overture Maps Foundation, © OpenStreetMap contributors (ODbL), with building outlines from Google Open Buildings and Microsoft. three.js (MIT).
+
+## Licence
+The code is under the [MIT License](LICENSE). It does not cover the map data in `web/data/`, which is derived from the sources above and keeps their terms (CC BY 4.0 and ODbL). `web/three.min.js` is three.js, under its own MIT licence.
