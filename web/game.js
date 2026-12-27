@@ -1,0 +1,275 @@
+/* Scene, camera, input and game flow. The water itself is computed in sim.js, inside workers. */
+{
+'use strict';
+const $ = i => document.getElementById(i), { LEVELS, END, LAND } = DropLevels, VE = 2.5, DEEP = 5;
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const store = { get() { try { return JSON.parse(localStorage.getItem('drop-journey') || '{}'); } catch { return {}; } }, set(o) { try { localStorage.setItem('drop-journey', JSON.stringify({ ...this.get(), ...o })); } catch { } } };
+const ICON = { clean: 'M5 21h14M8 21l1-9h6l1 9M12 12V3M9 3h6', litter: 'M6 8h12l-1 13H7zM9 8V5h6v3', garden: 'M12 21v-9M12 12c0-5 3-8 8-8 0 5-3 8-8 8M12 15c0-4-3-6-7-6 0 4 3 6 7 6', pit: 'M4 7c0-4 16-4 16 0s-16 4-16 0v10c0 4 16 4 16 0V7', pave: 'M3 3h8v8H3zM13 13h8v8h-8zM13 3h8v8h-8zM3 13h8v8H3z', wall: 'M3 6h18v12H3zM3 12h18M9 6v6M15 12v6', bump: 'M2 17c4 0 5-7 10-7s6 7 10 7z', object: 'M3 19l4-8 5-3 6 4 3 7z', drop: 'M12 3c4 6 6 8 6 11a6 6 0 0 1-12 0c0-3 2-5 6-11z' };
+const TOOL = { drop: ['Drop', 'Tap where the drop should land.'], clean: ['Clear inlet', 'Tap a pink, litter-choked inlet to clear it.'], litter: ['Litter', 'Tap an inlet to choke it with litter.'], bump: ['Speed breaker', 'Tap a street. It is laid across, 10 cm high.'],
+  object: ['Rubble', 'Tap to drop a rubble pile. Water has to go around it.'], wall: ['Wall', 'Tap beside a building. The wall lines up with that side.'], garden: ['Rain garden', 'Tap open ground or a street edge. Soaks slowly, holds a lot.'], pit: ['Recharge pit', 'Tap to dig a pit that sends water underground.'], pave: ['Soaking paving', 'Tap a street to lay paving that lets water through.'] };
+const GUESS = { drain: 'Into a drain', leave: 'Out of the area', pond: 'Stuck in a puddle', soak: 'Into the soil', home: 'At a doorstep' };
+const WHY = { land: 'Splash. The drop joins the water already running here.', inlet: 'Down the inlet. It is now in the pipe to the storm drain.', outfall: 'Out of the pipe and into the storm drain.', drain: 'In the storm drain, heading for Bellandur Lake.', garden: 'In a rain garden. Plants slow it and the soil drinks.', pave: 'On soaking paving. Some water slips through the gaps.', pit: 'In a recharge pit, on its way to groundwater.',
+  held: 'Held behind the crest. It waits for the water to rise.', over: 'The water is higher than the crest. Over it goes.', wall: 'A solid object blocks the way, so the water slides along it.', film: 'A thin film. Friction with the ground holds it back.', pool: 'Water is pooling here. The drop has to wait its turn.', fast: 'Speeding up: steeper ground or deeper water.', slow: 'Slowing down: flatter ground or rougher surface.', run: 'Running steadily downhill.' };
+const ENDS = { lake: ['The drop reached the lake', 'leave'], edge: ['The drop flowed on towards Bellandur Lake', 'leave'], soak: ['The drop soaked into the ground', 'soak'], pond: ['The drop is stuck in a puddle', 'pond'], home: ['The drop is standing at someone’s doorstep', 'home'], time: ['After 45 minutes the drop was still on its way', 'leave'] };
+const SURF = ['open ground', 'street', 'grass', 'storm drain', 'lake', 'roof', 'rain garden', 'recharge pit', 'soaking paving'];
+
+let map, scenery, L, phase = 'menu', items = [], tool = 'drop', guess = null, base = null, mine = null, basePeak = null, dropAt = null, inlets = [], story = [], path = [], win = null, playing = false, showPeak = false, speedX = 20, following = true, entered = false, home = null;
+const half = () => map.n * map.dx / 2;
+
+/* ---------- terrain helpers ---------- */
+const zAt = (x, y) => { const n = map.n, fx = Math.min(n - 1.001, Math.max(0, x / map.dx - .5)), fy = Math.min(n - 1.001, Math.max(0, y / map.dx - .5)), a = fx | 0, b = fy | 0, u = fx - a, v = fy - b, z = map.z, i = b * n + a; return (z[i] * (1 - u) + z[i + 1] * u) * (1 - v) + (z[i + n] * (1 - u) + z[i + n + 1] * u) * v; };
+const cellAt = (x, y) => Math.min(map.n - 1, Math.max(0, y / map.dx | 0)) * map.n + Math.min(map.n - 1, Math.max(0, x / map.dx | 0));
+const pos = (x, y, up = 0) => new THREE.Vector3(x - half(), zAt(x, y) * VE + up, y - half());
+const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer;
+const rle = ([v, c], T, N) => { v = new T(bytes(v)); c = new Uint32Array(bytes(c)); const o = new T(N); let k = 0; for (let i = 0; i < v.length; i++) { o.fill(v[i], k, k + c[i]); k += c[i]; } return o; };
+let seed = 11; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+
+/* ---------- renderer ---------- */
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true, powerPreference: 'high-performance' }), scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, 1, 2, 6000);
+renderer.outputEncoding = THREE.sRGBEncoding; scene.background = new THREE.Color('#8fc3b6'); scene.fog = new THREE.Fog('#8fc3b6', 900, 2600);
+scene.add(new THREE.HemisphereLight('#e9fff6', '#a5715a', .85)); const sun = new THREE.DirectionalLight('#fff0d8', .75); sun.position.set(-600, 900, -400); scene.add(sun);
+const cam = { x: 0, y: 0, d: 900, a: .5, e: .75, tx: 0, ty: 0, td: 900, ta: .5, te: .75 };
+const size = () => { const w = innerWidth, h = innerHeight; renderer.setPixelRatio(Math.min(devicePixelRatio, w < 700 ? 1.5 : 2)); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); };
+addEventListener('resize', size); size();
+const lam = o => new THREE.MeshLambertMaterial(o), mesh = (g, m) => { const o = new THREE.Mesh(g, m); scene.add(o); return o; };
+
+let ground, near, water, rain, tracers, dropObj, ring, trail, decor = new THREE.Group(), marks = new THREE.Group(), texture; scene.add(decor);
+const topScene = new THREE.Scene(); topScene.add(new THREE.HemisphereLight('#ffffff', '#8fb9c4', 1), marks); renderer.autoClear = false;      // drawn over the buildings, so lanes never hide the drop
+function paint() {
+  const S = Math.min(2664, renderer.capabilities.maxTextureSize), c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d'), n = map.n, k = S / n, m = k / map.dx;
+  const t = document.createElement('canvas'); t.width = t.height = n; const tg = t.getContext('2d'), im = tg.createImageData(n, n), col = [[196, 122, 84], [120, 112, 112], [104, 158, 78], [92, 86, 78], [60, 130, 140], [178, 128, 100]];
+  for (let i = 0; i < n * n; i++) { const s = map.surf[i], j = (rnd() - .5) * 14 + 9 * Math.sin(i % n / 17) * Math.cos(i / n / 23), q = col[s === 1 ? 0 : s]; im.data.set([q[0] + j, q[1] + j, q[2] + j, 255], i * 4); }
+  tg.putImageData(im, 0, 0); g.drawImage(t, 0, 0, S, S); g.lineJoin = g.lineCap = 'round';
+  const lines = (w, style, f = () => true, dash = []) => { g.strokeStyle = style; g.setLineDash(dash); for (const r of scenery.roads) { if (!f(r)) continue; g.lineWidth = w(r[0]) * m; g.beginPath(); for (let i = 2; i < r.length; i += 2) g.lineTo(r[i] * m, r[i + 1] * m); g.stroke(); } };
+  lines(w => w + 2.4, '#cbb49a'); lines(w => w, '#5d5a60'); g.lineCap = 'butt'; lines(() => .35, '#e9e2cf', r => r[0] >= 9, [4 * m, 5 * m]);
+  // drains are drawn last, so that roads do not hide them
+  const e = document.createElement('canvas'); e.width = e.height = n; const eg = e.getContext('2d'), ei = eg.createImageData(n, n); for (let i = 0; i < n * n; i++) if (map.surf[i] === 3) ei.data.set([70, 78, 74, 255], i * 4); eg.putImageData(ei, 0, 0); g.imageSmoothingEnabled = false; g.drawImage(e, 0, 0, S, S);
+  texture = new THREE.CanvasTexture(c); texture.encoding = THREE.sRGBEncoding; texture.anisotropy = 8; texture.flipY = false;
+}
+function grid(x0, y0, w, h, step, sink) {        // vertices at cell centres
+  const W = Math.floor((w - 1) / step) + 1, H = Math.floor((h - 1) / step) + 1, p = new Float32Array(W * H * 3), uv = new Float32Array(W * H * 2), ix = new Uint32Array((W - 1) * (H - 1) * 6); let k = 0;
+  for (let b = 0; b < H; b++) for (let a = 0; a < W; a++) { const X = x0 + a * step, Y = y0 + b * step, i = b * W + a; p[i * 3] = (X + .5) * map.dx - half(); p[i * 3 + 1] = map.z[Y * map.n + X] * VE - (sink && sink(X, Y) ? 14 : 0); p[i * 3 + 2] = (Y + .5) * map.dx - half(); uv[i * 2] = (X + .5) / map.n; uv[i * 2 + 1] = (Y + .5) / map.n;
+    if (a < W - 1 && b < H - 1) { ix.set([i, i + W, i + 1, i + 1, i + W, i + W + 1], k); k += 6; } }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(new THREE.BufferAttribute(ix, 1)); g.computeVertexNormals(); return g;
+}
+function buildings() {
+  const P = [], C = [], tint = ['#f2c9a1', '#f6e3b4', '#e9a48e', '#a9d3c4', '#f4b9c4', '#efe9dc', '#c7d98f', '#d9b8dd'].map(c => new THREE.Color(c).convertSRGBToLinear()), v2 = (x, y) => new THREE.Vector2(x, y);
+  scenery.buildings.forEach((b, id) => {
+    const pts = []; for (let i = 1; i < b.length; i += 2) pts.push(v2(b[i] / 10, b[i + 1] / 10)); if (pts.length < 3) return; if (THREE.ShapeUtils.area(pts) < 0) pts.reverse();
+    let lo = 1e9; for (const p of pts) lo = Math.min(lo, zAt(p.x, p.y)); const y0 = lo * VE - 2, y1 = lo * VE + b[0] * 1.15, me = home === id + 1, c = me ? new THREE.Color('#ff4f8b').convertSRGBToLinear() : tint[(id * 7 + (id >> 3)) % tint.length], H = half();
+    const put = (x, y, z, s) => { P.push(x - H, y, z - H); C.push(c.r * s, c.g * s, c.b * s); };
+    for (let i = 0; i < pts.length; i++) { const a = pts[i], q = pts[(i + 1) % pts.length], s = .55 + .3 * Math.abs((q.y - a.y) / (a.distanceTo(q) || 1)); for (const [p, y] of [[a, y0], [a, y1], [q, y0], [q, y0], [a, y1], [q, y1]]) put(p.x, y, p.y, y === y0 ? s * .72 : s); }
+    for (const f of THREE.ShapeUtils.triangulateShape(pts, [])) for (const j of [f[0], f[2], f[1]]) put(pts[j].x, y1, pts[j].y, 1);
+  });
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); return g;
+}
+let bmesh; function drawBuildings() { if (bmesh) { scene.remove(bmesh); bmesh.geometry.dispose(); } bmesh = mesh(buildings(), new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })); }
+function trees() {
+  const at = []; for (let k = 0; k < 60000 && at.length < 1700; k++) { const i = rnd() * map.n * map.n | 0, s = map.surf[i]; if ((s === 2 && rnd() < .3) || (s === 0 && rnd() < .12)) at.push(i); }
+  const crown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), lam({ color: '#fff', flatShading: true }), at.length), trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(.25, .35, 1, 5), lam({ color: '#6b4a36' }), at.length), M = new THREE.Matrix4(), c = new THREE.Color();
+  at.forEach((i, k) => { const x = (i % map.n + .5) * map.dx, y = ((i / map.n | 0) + .5) * map.dx, r = 2 + rnd() * 2.6, p = pos(x, y); M.makeScale(r, r * .85, r).setPosition(p.x, p.y + r * 1.5, p.z); crown.setMatrixAt(k, M); M.makeScale(1, r * 1.3, 1).setPosition(p.x, p.y + r * .6, p.z); trunk.setMatrixAt(k, M); crown.setColorAt(k, c.set(rnd() < .1 ? '#c58ad8' : rnd() < .5 ? '#3f8a4c' : '#5fa04a')); });
+  scene.add(crown, trunk);
+}
+/* Water: one vertex per simulation cell, lifted by the computed depth. */
+function setWindow(w) {
+  win = w; for (const o of [near, water]) if (o) { scene.remove(o); o.geometry.dispose(); }
+  if (water) water.material.uniforms.d.value.dispose();
+  const [x, y, W, H] = w, inside = (a, b) => a > x + 1 && b > y + 1 && a < x + W - 3 && b < y + H - 3;
+  if (ground) { scene.remove(ground); ground.geometry.dispose(); } ground = mesh(grid(0, 0, map.n, map.n, 2, inside), lam({ map: texture })); near = mesh(grid(x, y, W, H, 1), lam({ map: texture }));
+  const g = near.geometry.clone(), uv = g.attributes.uv.array; for (let i = 0; i < W * H; i++) { uv[i * 2] = (i % W + .5) / W; uv[i * 2 + 1] = ((i / W | 0) + .5) / H; }
+  const t = new THREE.DataTexture(new Float32Array(W * H), W, H, THREE.RedFormat, THREE.FloatType); t.needsUpdate = true;
+  water = mesh(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, uniforms: { d: { value: t }, time: { value: 0 }, px: { value: new THREE.Vector2(1 / W, 1 / H) } },
+    vertexShader: `uniform sampler2D d;uniform vec2 px;varying float h;varying vec2 q;varying vec3 n;void main(){h=texture2D(d,uv).r;q=position.xz;vec3 p=position;p.y+=h*${DEEP.toFixed(1)}+.12;float a=texture2D(d,uv+vec2(px.x,0.)).r,b=texture2D(d,uv+vec2(0.,px.y)).r;n=normalize(vec3((h-a)*4.,1.,(h-b)*4.)+normal*.6);gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}`,
+    fragmentShader: `uniform float time;varying float h;varying vec2 q;varying vec3 n;void main(){if(h<.006)discard;float w=sin(q.x*.9+time*2.1)*sin(q.y*1.1-time*1.7)+sin((q.x+q.y)*.47+time*1.3);vec3 c=mix(vec3(.36,.86,.93),vec3(.02,.33,.62),smoothstep(.02,.4,h));c+=.05*w+.18*pow(max(dot(normalize(n),normalize(vec3(-.5,.8,-.3))),0.),12.);gl_FragColor=vec4(c,mix(.18,.9,smoothstep(.006,.12,h)));}` })); water.renderOrder = 1;
+}
+const setDepth = d => { const t = water.material.uniforms.d.value; t.image.data.set(d); t.needsUpdate = true; };
+
+/* Short streaks carried by the computed velocity show which way the water runs. */
+const NT = 1400, tr = { x: new Float32Array(NT), y: new Float32Array(NT), life: new Float32Array(NT) }; let flow = null;
+function props() {
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NT * 6), 3)); tracers = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: '#fff', transparent: true, opacity: .75 })); tracers.frustumCulled = false; tracers.renderOrder = 2; scene.add(tracers);
+  const r = new Float32Array(900 * 6); for (let i = 0; i < 900; i++) { const x = (rnd() - .5) * 420, y = rnd() * 260, z = (rnd() - .5) * 420; r.set([x, y, z, x + .8, y + 7, z], i * 6); } const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.BufferAttribute(r, 3)); rain = new THREE.LineSegments(rg, new THREE.LineBasicMaterial({ color: '#eafff9', transparent: true, opacity: .35 })); rain.visible = false; scene.add(rain);
+  dropObj = new THREE.Group(); const prof = []; for (let i = 0; i <= 24; i++) { const t = i / 24 * Math.PI, r2 = Math.sin(t) * (t > Math.PI / 2 ? Math.sin(t) ** .35 * (1 - .28 * (t / Math.PI - .5)) : 1); prof.push(new THREE.Vector2(Math.max(0, r2 * 2.6), -Math.cos(t) * 2.6 * (t > Math.PI / 2 ? 1.65 : 1))); }
+  const skin = new THREE.MeshPhongMaterial({ color: '#25b9f0', emissive: '#0a5f92', shininess: 140, specular: '#ffffff' }), body = new THREE.Mesh(new THREE.LatheGeometry(prof, 28), skin); dropObj.add(body);
+  const face = new THREE.Group(), white = new THREE.MeshBasicMaterial({ color: '#fff' }), dark = new THREE.MeshBasicMaterial({ color: '#0c2b3a' }), ball = (r2, m, x, y, z) => { const o = new THREE.Mesh(new THREE.SphereGeometry(r2, 14, 10), m); o.position.set(x, y, z); face.add(o); };
+  for (const s of [-1, 1]) { ball(.62, white, s * .85, .35, 2.15); ball(.32, dark, s * .85, .35, 2.65); } const mouth = new THREE.Mesh(new THREE.TorusGeometry(.5, .11, 6, 14, Math.PI), dark); mouth.rotation.z = Math.PI; mouth.position.set(0, -.55, 2.45); face.add(mouth); dropObj.add(face); dropObj.face = face;
+  const lamp = new THREE.DirectionalLight('#fff', .8); lamp.position.set(-1, 2, 1); topScene.add(lamp); dropObj.visible = false; topScene.add(dropObj);
+  ring = mesh(new THREE.RingGeometry(4.2, 5.4, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ff4f8b', depthTest: false, transparent: true, opacity: .9 })); ring.renderOrder = 6; ring.visible = false;
+  const tg = new THREE.BufferGeometry(); tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3000 * 3), 3)); trail = new THREE.Line(tg, new THREE.LineBasicMaterial({ color: '#ff4f8b', depthTest: false, transparent: true, opacity: .9 })); trail.frustumCulled = false; trail.renderOrder = 4; scene.add(trail);
+}
+function moveTracers(dt) {
+  const p = tracers.geometry.attributes.position.array, on = !!flow && phase === 'run'; tracers.visible = on; if (!on) return; const [x0, y0, W, H] = win, m = map.dx, R = Math.min(320, cam.d * .8);
+  for (let i = 0; i < NT; i++) {
+    if ((tr.life[i] -= dt) < 0) { let k = 0; do { tr.x[i] = cam.x + (Math.random() - .5) * 2 * R; tr.y[i] = cam.y + (Math.random() - .5) * 2 * R; const a = (tr.x[i] / m | 0) - x0, b = (tr.y[i] / m | 0) - y0; if (a >= 0 && b >= 0 && a < W && b < H && flow.d[b * W + a] > .02) break; } while (++k < 6); tr.life[i] = .6 + Math.random() * 1.6; }
+    const a = (tr.x[i] / m | 0) - x0, b = (tr.y[i] / m | 0) - y0, j = b * W + a, ok = a >= 0 && b >= 0 && a < W && b < H && flow.d[j] > .012, u = ok ? flow.u[j] / 40 : 0, v = ok ? flow.v[j] / 40 : 0; if (!ok) tr.life[i] = Math.min(tr.life[i], .05);
+    if (playing) { tr.x[i] += u * dt * 9; tr.y[i] += v * dt * 9; } const h = ok ? zAt(tr.x[i], tr.y[i]) * VE + flow.d[j] * DEEP + .4 : -99, X = tr.x[i] - half(), Z = tr.y[i] - half(); p.set([X, h, Z, X - u * 4.5, h, Z - v * 4.5], i * 6);
+  }
+  tracers.geometry.attributes.position.needsUpdate = true;
+}
+
+/* ---------- things placed on the map ---------- */
+function drawItem(o) {
+  const g = new THREE.Group(), add = (geo, color, x = 0, y = 0, z = 0) => { const q = new THREE.Mesh(geo, lam({ color, flatShading: true })); q.position.set(x, y, z); g.add(q); return q; }, lie = r => { g.rotation.y = -r; };
+  if (o.type === 'bump') { const n = Math.max(3, Math.round(o.len / 1.4)); for (let i = 0; i < n; i++) { const q = add(new THREE.CylinderGeometry(1.7, 1.7, o.len / n, 14), i % 2 ? '#26262b' : '#ffd23f', (i + .5) * o.len / n - o.len / 2, -.7); q.rotation.z = Math.PI / 2; } lie(o.ang); }
+  if (o.type === 'wall') { add(new THREE.BoxGeometry(o.len, 3.4, .9), '#e8e3da', 0, 1.2); add(new THREE.BoxGeometry(o.len + .5, .5, 1.4), '#ff4f8b', 0, 3); lie(o.ang); }
+  if (o.type === 'object') for (let i = 0; i < 7; i++) add(new THREE.DodecahedronGeometry(1 + (i * 37 % 10) / 14), ['#8d7f78', '#b5654a', '#a59a92'][i % 3], Math.cos(i * 2.4) * 1.3, .7 + (i % 3) * .55, Math.sin(i * 2.4) * 1.3);
+  if (o.type === 'garden') { add(new THREE.CylinderGeometry(5, 5.2, .7, 9), '#6b4a36', 0, .1); for (let i = 0; i < 16; i++) { const r = 4 * Math.sqrt((i + .5) / 16), a = i * 2.4; add(new THREE.ConeGeometry(.7, 2.2 + i % 3 * .6, 5), i % 4 ? '#4fa457' : '#ff7eb0', Math.cos(a) * r, 1.3, Math.sin(a) * r); } }
+  if (o.type === 'pit') { add(new THREE.TorusGeometry(2, .5, 8, 22), '#e8e3da', 0, .7).rotation.x = Math.PI / 2; add(new THREE.CylinderGeometry(1.8, 1.8, .3, 20), '#123b47', 0, .4); }
+  if (o.type === 'pave') for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) add(new THREE.BoxGeometry(2.6, .35, 2.6), (a + b) % 2 ? '#cfd8b4' : '#b9c795', a * 3, .1, b * 3);
+  g.position.copy(pos(o.x, o.y, .2)); if (o.type === 'pave') { const e = 5, sx = Math.atan((zAt(o.x + e, o.y) - zAt(o.x - e, o.y)) * VE / (2 * e)), sy = Math.atan((zAt(o.x, o.y + e) - zAt(o.x, o.y - e)) * VE / (2 * e)); g.rotation.set(-sy, 0, sx); } decor.add(g); return g;
+}
+function drawMarks() {
+  marks.clear(); if (!L || !win) return; const [x, y, w, h] = win, list = inlets.filter(k => k.x > x * 3 + 3 && k.y > y * 3 + 3 && k.x < (x + w - 1) * 3 && k.y < (y + h - 1) * 3);
+  const make = (l, geo, color, up) => { const m = new THREE.InstancedMesh(geo, lam({ color, flatShading: true }), l.length), M = new THREE.Matrix4(); l.forEach((k, i) => { const p = pos(k.x, k.y, up); m.setMatrixAt(i, M.makeTranslation(p.x, p.y, p.z)); }); marks.add(m); };
+  const bad = list.filter(k => k.clog > .5), ok = list.filter(k => k.clog <= .5); make(ok, new THREE.BoxGeometry(3.6, .5, 3.6), '#134e4a', .2); make(ok, new THREE.BoxGeometry(2.6, .7, .7), '#4fd8ee', .3);
+  make(bad, new THREE.BoxGeometry(4.4, .6, 4.4), '#3a2b33', .3); make(bad, new THREE.TetrahedronGeometry(2.9), '#ff4f8b', 1.7); make(bad, new THREE.OctahedronGeometry(1.3), '#ffe9f1', 2.8);
+}
+function redraw() { decor.clear(); for (const o of items) if (o.type !== 'clean' && o.type !== 'litter') drawItem(o); for (const k of inlets) k.clog = L.clog; for (const o of items) if (o.type === 'clean' || o.type === 'litter') { const k = inlets.find(k => k.id === o.id); if (k) k.clog = o.type === 'clean' ? 0 : .95; } drawMarks(); }
+
+const seg = (px, py, ax, ay, bx, by) => { const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1))), x = ax + t * dx, y = ay + t * dy; return { d: Math.hypot(px - x, py - y), x, y, ang: Math.atan2(dy, dx), len: Math.hypot(dx, dy), mx: (ax + bx) / 2, my: (ay + by) / 2 }; };
+function snap(type, x, y) {                    // turn a tap into a sensible placement, or say why not
+  if (['garden', 'pit', 'pave', 'object'].includes(type) && map.surf[cellAt(x, y)] === 5) {      // a tap on a roof means the open ground beside it
+    let best = 13; const x0 = x, y0 = y; for (let b = -4; b <= 4; b++) for (let a = -4; a <= 4; a++) { const X = x0 + a * 3, Y = y0 + b * 3, D = Math.hypot(a, b) * 3; if (D < best && map.surf[cellAt(X, Y)] < 3) { best = D; x = X; y = Y; } }
+  }
+  const s = map.surf[cellAt(x, y)];
+  if (type === 'clean' || type === 'litter') { let b = null, m = 18; for (const k of inlets) { const D = Math.hypot(k.x - x, k.y - y); if (D < m && (type === 'clean' ? k.clog > .5 : k.clog <= .5)) { m = D; b = k; } } return b ? { type, x: b.x, y: b.y, id: b.id } : type === 'clean' ? 'No blocked inlet there. Look for the pink litter.' : 'No open inlet there.'; }
+  if (type === 'bump') { let b = null, w = 0; for (const r of scenery.roads) for (let i = 2; i < r.length - 2; i += 2) { const q = seg(x, y, r[i], r[i + 1], r[i + 2], r[i + 3]); if (q.d < 14 && (!b || q.d < b.d)) { b = q; w = r[0]; } } return b ? { type, x: b.x, y: b.y, ang: b.ang + Math.PI / 2, len: w + 3 } : 'A speed breaker needs a street. Tap closer to one.'; }
+  if (type === 'wall') { let b = null; for (const p of scenery.buildings) { if (Math.abs(p[1] / 10 - x) > 80 || Math.abs(p[2] / 10 - y) > 80) continue; const n = p.length; for (let i = 1; i < n; i += 2) { const j = i + 2 < n ? i + 2 : 1, q = seg(x, y, p[i] / 10, p[i + 1] / 10, p[j] / 10, p[j + 1] / 10); if (q.len > 3 && q.d < 14 && (!b || q.d < b.d)) b = q; } }
+    if (!b) return 'Tap next to a building to line the wall up with it.'; const nx = -Math.sin(b.ang), ny = Math.cos(b.ang), side = (x - b.mx) * nx + (y - b.my) * ny >= 0 ? 1 : -1; return { type, x: b.mx + nx * 3 * side, y: b.my + ny * 3 * side, ang: b.ang, len: b.len + 9 }; }
+  if (s === 5) return 'That is a roof. Pick open ground or a street.'; if (s === 4) return 'That is water already.'; if (s === 3 && type !== 'object') return 'That is a storm drain. Keep it clear.';
+  return { type, x, y };
+}
+const inWin = (x, y) => win && x > win[0] * 3 + 6 && y > win[1] * 3 + 6 && x < (win[0] + win[2]) * 3 - 6 && y < (win[1] + win[3]) * 3 - 6;
+const left = t => L.tools[t] - items.filter(o => o.type === t).length;
+function tap(x, y) {
+  if (phase !== 'plan' && !(phase === 'run' && L.id === 'free' && !$('plan').hidden)) return;
+  if (tool === 'drop') { if (phase === 'run') return say('This drop is already on its way.'); if (L.id !== 'free' && !inWin(x, y)) return say('Outside this level. Stay inside the bright area.'); dropAt = [x, y]; if (L.id === 'free') freeWindow(); showDrop(); return say('The drop lands here. Where do you think it will end up?'); }
+  if (L.id !== 'free' && !inWin(x, y)) return say('Outside this level.');
+  if (left(tool) <= 0) return say('None left. Use Undo to take one back.');
+  const o = snap(tool, x, y); if (typeof o === 'string') return say(o); items.push(o);
+  if (o.type === 'clean' || o.type === 'litter') { inlets.find(k => k.id === o.id).clog = o.type === 'clean' ? 0 : .95; drawMarks(); } else drawItem(o);
+  if (phase === 'run') me.postMessage({ type: 'add', item: o }); say(tool === 'clean' ? 'Inlet cleared.' : tool === 'litter' ? 'Inlet choked with litter.' : `${TOOL[tool][0]} placed.`); drawTools();
+}
+const say = t => { $('say').textContent = t; };
+function showDrop() { const p = pos(...dropAt, 5.5); dropObj.position.copy(p); dropObj.visible = true; ring.position.copy(pos(...dropAt, .5)); ring.visible = true; }
+function freeWindow() { const W = 220, c = v => Math.max(0, Math.min(map.n - W, Math.round(v / map.dx - W / 2))); const w = [c(dropAt[0]), c(dropAt[1]), W, W]; if (!win || w.some((v, i) => v !== win[i])) { setWindow(w); drawMarks(); } }
+
+/* ---------- workers ---------- */
+const me = new Worker('sim.js'), other = new Worker('sim.js');     // the player's storm, and the same storm with no action
+let wantResults = false;
+me.onmessage = ({ data: m }) => {
+  if (m.type === 'inlets') { inlets = m.cells.map((c, id) => ({ id, x: (c % map.n + .5) * map.dx, y: ((c / map.n | 0) + .5) * map.dx, clog: 0 })); ready(); }
+  if (phase !== 'run' && phase !== 'look') return;
+  if (m.type === 'window') { setWindow(m.win); redraw(); }
+  if (m.type === 'frame' && m.w === win[2] && m.h === win[3]) { flow = m; setDepth(m.d); frame(m); }
+  if (m.type === 'result') { mine = m.result; if (phase === 'run' && wantResults) finish(); }
+  if (m.type === 'done') { playing = false; wantResults = true; finish(); }
+};
+other.onmessage = ({ data: m }) => { if (m.type === 'result') { base = m.result; basePeak = m.peak; $('gather').disabled = false; $('gather').textContent = 'Show last storm'; if (wantResults) finish(); } };
+for (const w of [me, other]) w.onerror = () => { $('load').hidden = false; $('load').textContent = 'The water simulation could not start in this browser. Try a recent Chrome, Safari or Firefox.'; };
+
+/* ---------- flow of the game ---------- */
+const show = (...on) => { for (const i of ['menu', 'brief', 'plan', 'hud', 'why', 'ctl', 'cam', 'over', 'results', 'about']) $(i).hidden = !on.includes(i); };
+function menu() {
+  phase = 'menu'; L = null; playing = false; me.postMessage({ type: 'pause' }); other.postMessage({ type: 'pause' }); decor.clear(); marks.clear(); dropObj.visible = ring.visible = rain.visible = trail.visible = false; if (home) { home = null; drawBuildings(); } setDepth(new Float32Array(win[2] * win[3]));
+  const s = store.get(), won = s.won || {}; $('cards').innerHTML = LEVELS.map(l => `<button data-l="${l.id}"><b>${l.title}</b><span>${l.theme}</span>${won[l.id] ? '<i>Done</i>' : ''}</button>`).join(''); show('menu'); Object.assign(cam, { tx: 1150, ty: 640, td: 900, te: .62 });
+}
+$('cards').onclick = e => { const b = e.target.closest('[data-l]'); if (b) open(b.dataset.l); };
+function open(id, keep) {
+  L = LEVELS.find(l => l.id === id); phase = 'plan'; items = keep || []; guess = null; base = basePeak = null; mine = null; wantResults = false; flow = null; dropAt = L.drop.slice(); tool = Object.keys(L.tools)[0]; showPeak = false; playing = false; me.postMessage({ type: 'pause' });
+  const h = L.home || null; if (h !== home) { home = h; drawBuildings(); }
+  if (L.win) setWindow(L.win); else { win = null; freeWindow(); } redraw(); showDrop(); rain.visible = trail.visible = false;
+  $('bTitle').textContent = L.title; $('bText').textContent = L.brief; $('bGoal').textContent = L.goal; $('bHint').textContent = L.hint; $('gather').hidden = id === 'free'; $('gather').disabled = true; $('gather').textContent = 'Replaying last storm…'; $('gather').setAttribute('aria-pressed', false);
+  if (id !== 'free') other.postMessage({ type: 'start', win: L.win, rain: L.rain, clog: L.clog, items: [], drop: L.drop, land: LAND, end: END, quiet: true });
+  $('guess').innerHTML = '<span>Where will it end up?</span>' + Object.entries(GUESS).filter(([k]) => k !== 'drain').map(([k, t]) => `<button data-g="${k}" aria-pressed="false">${t}</button>`).join('') + '<button class="go" id="start">Start the storm</button>'; $('guess').hidden = false;
+  drawTools(); say(TOOL[tool][1]); show('brief', 'plan', 'cam'); const c = [(win[0] + win[2] / 2) * 3, (win[1] + win[3] / 2) * 3]; if (h) { const b = scenery.buildings[h - 1]; c[0] = b[1] / 10; c[1] = b[2] / 10; } Object.assign(cam, { tx: c[0], ty: c[1] + 20, td: h ? 330 : 470, te: .95, ta: .25 });
+}
+function drawTools() {
+  $('tools').innerHTML = [...(phase === 'run' ? [] : ['drop']), ...Object.keys(L.tools)].map(t => `<button data-t="${t}" aria-pressed="${t === tool}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${ICON[t]}"/></svg>${TOOL[t][0]}${t !== 'drop' && L.tools[t] < 99 ? `<span class="num">${left(t)}</span>` : ''}</button>`).join('') + (phase === 'run' ? '' : `<button data-t="undo" ${items.length ? '' : 'disabled'}>Undo</button>`);
+}
+$('tools').onclick = e => { const b = e.target.closest('[data-t]'); if (!b) return; if (b.dataset.t === 'undo') { items.pop(); redraw(); say('Took the last one back.'); } else { tool = b.dataset.t; say(TOOL[tool][1]); } drawTools(); };
+$('guess').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.id === 'start') return start(); guess = b.dataset.g; for (const o of $('guess').querySelectorAll('[data-g]')) o.setAttribute('aria-pressed', o === b); };
+$('gather').onclick = () => { showPeak = !showPeak; $('gather').setAttribute('aria-pressed', showPeak); setDepth(showPeak ? basePeak.map(v => v > .1 ? v : 0) : new Float32Array(win[2] * win[3])); say(showPeak ? 'Blue shows water deeper than 10 cm in the storm with no action.' : TOOL[tool][1]); };
+$('back').onclick = menu;
+function start() {
+  $('ctl').style.bottom = '';
+  phase = 'run'; story = []; path = []; entered = false; lastWhy = lastRoad = ''; mine = null; wantResults = false; showPeak = false; following = true; $('follow').setAttribute('aria-pressed', true); $('pause').textContent = 'Pause'; ring.visible = false; dropObj.visible = false; playing = true; rain.visible = !calm; trail.visible = true; trail.geometry.setDrawRange(0, 0);
+  me.postMessage({ type: 'speed', speed: speedX }); me.postMessage({ type: 'start', win: win.slice(), rain: L.rain, clog: L.clog, items, drop: dropAt, land: L.id === 'free' ? 360 : LAND, end: END, free: L.id === 'free' });
+  show('hud', 'why', 'ctl', 'cam'); $('addBtn').hidden = L.id !== 'free'; $('addBtn').setAttribute('aria-pressed', false); $('why').textContent = 'The storm builds. Streets start to run.'; Object.assign(cam, { tx: dropAt[0], ty: dropAt[1], td: 230, te: .95 });
+}
+let lastWhy = '', lastRoad = '', whyAt = 0, turn = { s: '', d: 0, t: 0 };
+const mins = t => `${t / 60 | 0}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+function note(t, s) { if (story.length < 60) story.push([t, s]); }
+function frame(m) {
+  $('hTime').textContent = mins(m.t); const p = m.drop; if (!p) { $('hSurf').textContent = 'the way down'; for (const i of ['hDepth', 'hSlope', 'hDist']) $(i).textContent = '–'; return; }
+  const street = map.names[map.road[cellAt(p.x, p.y)]]; dropObj.visible = true; dropObj.goal = pos(p.x, p.y, 4.6 + p.depth * DEEP); dropObj.pipe = p.state === 'pipe'; dropObj.v = [p.u, p.v]; if (!path.length) { dropObj.position.copy(dropObj.goal); dropObj.position.y += 70; lastRoad = street; turn = { s: street, d: 0, t: 0 }; note(p.age, `Landed on ${street || SURF[p.surf]}.`); }
+  const q = path[path.length - 1]; if (!q || Math.hypot(q[0] - p.x, q[1] - p.y) > 2) { path.push([p.x, p.y]); if (path.length <= 3000) { const v = pos(p.x, p.y, 1.2), a = trail.geometry.attributes.position; a.setXYZ(path.length - 1, v.x, v.y, v.z); a.needsUpdate = true; trail.geometry.setDrawRange(0, path.length); } }
+  $('hSpeed').textContent = p.speed.toFixed(1); $('hDepth').textContent = p.depth < .01 ? `${(p.depth * 1000).toFixed(0)} mm` : `${(p.depth * 100).toFixed(0)} cm`; $('hSlope').textContent = `${(p.slope * 100).toFixed(1)}%`; $('hDist').textContent = `${p.dist.toFixed(0)} m`; $('hSurf').textContent = p.state === 'pipe' ? 'a pipe' : street && p.surf === 1 ? street : SURF[p.surf];
+  if (street && p.surf === 1 && p.state === 'flow') { if (street !== turn.s) turn = { s: street, d: p.dist, t: p.age }; if (street !== lastRoad && p.dist - turn.d > 18) { lastRoad = street; if (turn.d > 5) note(turn.t, `Turned into ${street}.`); } }
+  const now = performance.now(); if (p.why !== lastWhy && (now - whyAt > 1400 || ['inlet', 'held', 'over', 'garden', 'pit'].includes(p.why))) { lastWhy = p.why; whyAt = now; $('why').textContent = WHY[p.why] || ''; if (['inlet', 'outfall', 'held', 'over', 'garden', 'pave', 'pit', 'pool'].includes(p.why)) { const s = WHY[p.why]; if (!story.slice(-3).some(a => a[1] === s)) note(p.age, s); } }
+  if (p.why === 'inlet' || p.surf === 3) entered = true;
+  if (p.state === 'done' && !mine && L.id !== 'free') { $('why').textContent = `${ENDS[p.end][0]}. The rest of the storm is running.`; } dropObj.end = p;
+}
+function finish() {
+  if (phase !== 'run' || (L.id !== 'free' && (!mine || !base))) { if (phase === 'run') $('why').textContent = 'Comparing with the same storm and no action…'; return; }
+  phase = 'look'; playing = false; rain.visible = false; const p = dropObj.end, [title, kind] = ENDS[p.end] || ENDS.time; note(p.age, `${title}.`);
+  const facts = `It travelled ${p.dist.toFixed(0)} m in ${Math.max(1, Math.round(p.age / 60))} minutes, with a top speed of ${p.top.toFixed(1)} m/s.` + (guess ? guess === kind ? ' You predicted it.' : ` You predicted “${GUESS[guess].toLowerCase()}”.` : ''), free = L.id === 'free', r = free ? null : L.score(mine, base, L), f = v => v >= 100 ? Math.round(v).toLocaleString('en-IN') : String(Math.round(v * 10) / 10);
+  $('oTitle').textContent = free ? title : r.win ? 'Goal reached' : 'Not this time'; $('oLine').textContent = free ? facts : `${r.line} ${title}. ${facts}`; $('cmpH').textContent = free ? 'In numbers' : 'Same storm, two outcomes';
+  $('cmp').innerHTML = free ? `<p>${entered ? 'It went through the storm drain.' : 'It never found a drain and stayed on the surface.'}</p><p>Try the same spot again with a speed breaker, some rubble or a rain garden in its path.</p>` : r.rows.map(([n, a, b, u]) => { const m = Math.max(a, b, 1e-6); return `<div class="cmp">${esc(n)}<div><span>No action</span><u style="width:${100 * a / m}%"></u><em>${f(a)} ${u}</em></div><div class="me"><span>You</span><u style="width:${100 * b / m}%"></u><em>${f(b)} ${u}</em></div></div>`; }).join('');
+  $('story').innerHTML = story.map(([t, s]) => `<li>${mins(t)} ${esc(s)}</li>`).join(''); $('pl').hidden = free;
+  if (!free) { const s = store.get(); if (r.win) store.set({ won: { ...s.won, [L.id]: 1 } }); drawPledges(); }
+  const i = LEVELS.indexOf(L); $('next').textContent = i < LEVELS.length - 1 ? `Next: ${LEVELS[i + 1].title}` : 'Back to start'; show('over', 'results', 'cam'); $('next').focus({ preventScroll: true });
+}
+function drawPledges() { const c = (store.get().pledges || {})[L.id]; $('pledges').innerHTML = L.pledges.map((t, i) => `<button data-p="${i}" aria-pressed="${c === i}">${t}</button>`).join(''); }
+$('pledges').onclick = e => { const b = e.target.closest('[data-p]'); if (!b) return; store.set({ pledges: { ...store.get().pledges, [L.id]: +b.dataset.p } }); drawPledges(); $('plNote').textContent = 'Good choice. It is kept on this device only.'; };
+$('again').onclick = () => { const k = items.slice(), d = dropAt; open(L.id, k); dropAt = d; if (L.id === 'free') freeWindow(); redraw(); showDrop(); };
+$('next').onclick = () => { const i = LEVELS.indexOf(L); i < LEVELS.length - 1 ? open(LEVELS[i + 1].id) : menu(); };
+$('look').onclick = () => { show('ctl', 'cam'); $('addBtn').hidden = true; following = false; $('follow').setAttribute('aria-pressed', false); $('pause').hidden = $('spd').hidden = true; $('quit').textContent = 'Results'; };
+$('quit').onclick = () => { if (phase === 'look') { $('pause').hidden = $('spd').hidden = false; $('quit').textContent = 'Stop'; return show('over', 'results', 'cam'); } const k = items, d = dropAt; open(L.id, k); dropAt = d; showDrop(); };
+$('pause').onclick = () => { playing = !playing; me.postMessage({ type: playing ? 'resume' : 'pause' }); $('pause').textContent = playing ? 'Pause' : 'Play'; };
+$('spd').onclick = () => { speedX = { 5: 20, 20: 60, 60: 5 }[speedX]; $('spd').textContent = `Speed ${speedX}×`; me.postMessage({ type: 'speed', speed: speedX }); };
+$('follow').onclick = () => { following = !following; $('follow').setAttribute('aria-pressed', following); };
+$('addBtn').onclick = () => { const on = $('plan').hidden; $('plan').hidden = !on; $('ctl').style.bottom = ''; $('addBtn').setAttribute('aria-pressed', on); $('guess').hidden = true; $('why').hidden = on; if (on) { if (tool === 'drop') tool = 'bump'; drawTools(); say(TOOL[tool][1]); $('ctl').style.bottom = $('plan').offsetHeight + 24 + 'px'; } };
+$('aboutBtn').onclick = () => { show('menu', 'over', 'about'); $('aClose').focus(); }; $('aClose').onclick = () => show('menu');
+
+/* ---------- camera and touch ---------- */
+const ray = new THREE.Raycaster();
+function pick(cx, cy) { ray.setFromCamera(new THREE.Vector2(cx / innerWidth * 2 - 1, 1 - cy / innerHeight * 2), camera); const o = ray.ray.origin, d = ray.ray.direction, H = half(); for (let t = 10, s = 4; t < 4000; t += s) { const x = o.x + d.x * t + H, y = o.z + d.z * t + H; if (x < 0 || y < 0 || x > 2 * H || y > 2 * H) continue; if (o.y + d.y * t <= zAt(x, y) * VE) { let a = t - s, b = t; for (let i = 0; i < 12; i++) { const m = (a + b) / 2; o.y + d.y * m <= zAt(o.x + d.x * m + H, o.z + d.z * m + H) * VE ? b = m : a = m; } return [o.x + d.x * b + H, o.z + d.z * b + H]; } } return null; }
+const pt = new Map(); let moved = 0, two = null; const cv = $('c');
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pt.set(e.pointerId, [e.clientX, e.clientY]); if (pt.size === 1) moved = 0; two = null; };
+cv.onpointermove = e => {
+  const a = pt.get(e.pointerId); if (!a) return; const dx = e.clientX - a[0], dy = e.clientY - a[1]; pt.set(e.pointerId, [e.clientX, e.clientY]); moved += Math.abs(dx) + Math.abs(dy); if (moved < 7) return;
+  if (pt.size === 2) { const [p, q] = [...pt.values()], n = { d: Math.hypot(p[0] - q[0], p[1] - q[1]), a: Math.atan2(q[1] - p[1], q[0] - p[0]) }; if (two) { zoom(two.d / n.d); let r = n.a - two.a; if (r > Math.PI) r -= 2 * Math.PI; if (r < -Math.PI) r += 2 * Math.PI; cam.ta += r; } two = n; return; }
+  if (e.buttons === 2 || e.shiftKey || (phase === 'run' && following)) { cam.ta -= dx * .006; cam.te = Math.max(.3, Math.min(1.45, cam.te + dy * .005)); }
+  else { const k = cam.d * .0011, c = Math.cos(cam.a), s = Math.sin(cam.a); cam.tx -= (dx * c + dy * s) * k; cam.ty -= (dy * c - dx * s) * k; cam.x = cam.tx = Math.max(0, Math.min(2 * half(), cam.tx)); cam.y = cam.ty = Math.max(0, Math.min(2 * half(), cam.ty)); }
+};
+const up = e => { if (pt.delete(e.pointerId) && e.type === 'pointerup' && !pt.size && moved < 7 && e.button === 0) { const p = pick(e.clientX, e.clientY); if (p) tap(...p); } two = null; }; cv.onpointerup = up; cv.onpointercancel = up; cv.oncontextmenu = e => e.preventDefault();
+const zoom = f => { cam.td = Math.max(60, Math.min(1500, cam.td * f)); }; cv.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(e.deltaY * .001)); }, { passive: false });
+$('zi').onclick = () => zoom(.75); $('zo').onclick = () => zoom(1.33); $('rl').onclick = () => { cam.ta += .5; }; $('rr').onclick = () => { cam.ta -= .5; };
+cv.onkeydown = e => { const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (k) { const s = cam.d * .06; cam.tx += (k[0] * Math.cos(cam.a) + k[1] * Math.sin(cam.a)) * s; cam.ty += (k[1] * Math.cos(cam.a) - k[0] * Math.sin(cam.a)) * s; e.preventDefault(); } if (e.key === ' ' && phase === 'run') { $('pause').click(); e.preventDefault(); } if (e.key === '+' || e.key === '=') zoom(.8); if (e.key === '-') zoom(1.25); };
+
+let t0 = performance.now(), frames = 0; const tmp = new THREE.Vector3();
+function loop(now) {
+  requestAnimationFrame(loop); const dt = Math.min(.1, (now - t0) / 1000); t0 = now; frames++; const e = 1 - Math.exp(-dt * 5);
+  if (dropObj.visible && phase === 'run' && dropObj.goal) { dropObj.position.lerp(dropObj.goal, 1 - Math.exp(-dt * 9)); const s = (dropObj.pipe ? .5 : 1) * Math.max(1, cam.d / 170); dropObj.scale.setScalar(dropObj.scale.x + (s - dropObj.scale.x) * e); if (following) { cam.tx = dropObj.position.x + half(); cam.ty = dropObj.position.z + half(); } }
+  if (phase === 'plan') dropObj.scale.setScalar(Math.max(1, cam.d / 170)); if (phase === 'menu' && !calm) cam.ta += dt * .03;
+  cam.x += (cam.tx - cam.x) * e; cam.y += (cam.ty - cam.y) * e; cam.d += (cam.td - cam.d) * e; cam.a += (cam.ta - cam.a) * e; cam.e += (cam.te - cam.e) * e;
+  tmp.copy(pos(Math.max(0, Math.min(2 * half(), cam.x)), Math.max(0, Math.min(2 * half(), cam.y)))); const c = Math.cos(cam.e) * cam.d; camera.position.set(tmp.x + Math.sin(cam.a) * c, tmp.y + Math.sin(cam.e) * cam.d, tmp.z + Math.cos(cam.a) * c); camera.lookAt(tmp);
+  if (!calm && dropObj.visible) { const w = 1 + .05 * Math.sin(now / 160); dropObj.children[0].scale.set(1 / w, w, 1 / w); } dropObj.face.rotation.set(-cam.e * .55, cam.a, 0, 'YXZ'); ring.scale.setScalar(calm ? 1 : 1 + .15 * Math.sin(now / 300));
+  water.material.uniforms.time.value = calm ? 0 : now / 1000; if (rain.visible) { rain.position.set(tmp.x, tmp.y + 20 - (now * .16) % 40, tmp.z); } moveTracers(dt); renderer.clear(); renderer.render(scene, camera); renderer.clearDepth(); renderer.render(topScene, camera);
+}
+function ready() {
+  props(); trees(); drawBuildings(); setWindow(LEVELS[0].win); Object.assign(cam, { x: 1150, y: 640, d: 1000 }); $('load').hidden = true; menu();
+  const st = map.stats; $('aStats').textContent = `In this 2 km square, ${Math.round(st.p5_used * 100)}% of squares had a clear view of the ground. Where the band still saw a roof or tree, the height is filled from nearby P5 values and GEM-15’s bare-earth layer.`;
+  const boot = d => { if (d && d.level && LEVELS.some(l => l.id === d.level)) { open(d.level, d.items || []); if (d.drop) { dropAt = d.drop; if (d.level === 'free') freeWindow(); showDrop(); } } requestAnimationFrame(loop); }, hot = window.claude?.hot; hot?.snapshot?.(() => ({ level: L && L.id, items, drop: dropAt })); hot?.ready ? hot.ready(boot) : boot(hot?.data);
+}
+(async () => {
+  try {
+    const get = async f => { const r = await fetch(f); if (!r.ok) throw new Error(f + ' ' + r.status); return r.json(); }, [m, s] = await Promise.all([get('data/terrain.json'), get('data/scene.json')]), N = m.n * m.n;
+    map = { n: m.n, dx: m.dx, names: m.names, stats: m.stats, z: Float32Array.from(new Uint16Array(bytes(m.z)), v => v / 200), surf: rle(m.surf, Uint8Array, N), road: rle(m.road, Uint8Array, N), bld: rle(m.bld, Uint16Array, N) }; scenery = s; paint();
+    const send = { n: map.n, dx: map.dx, z: map.z, surf: map.surf, bld: map.bld }; other.postMessage({ type: 'map', map: send }); me.postMessage({ type: 'map', map: send });
+  } catch (e) { $('load').textContent = 'The map could not be loaded. Check your connection and reload.'; console.error(e); }
+})();
+window.__game = { cam, get state() { return { phase, items, base, mine, story, dropAt, win, frames, end: dropObj.end }; }, pick, screen(x, y) { const v = pos(x, y).project(camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; } };
+}

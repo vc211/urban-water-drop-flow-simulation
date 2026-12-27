@@ -1,0 +1,220 @@
+"""Build the game terrain from GEM-15 (5th-percentile band) and Overture Maps.
+
+    pip install rasterio pyarrow shapely pyproj scipy
+    python tools/build_terrain.py                 # Bengaluru, above Bellandur Lake
+    python tools/build_terrain.py --lon 77.61 --lat 12.94 --name "My place"
+
+Writes web/data/terrain.json and web/data/scene.json. Pass --cache DIR to keep downloads.
+"""
+import argparse, base64, heapq, json, os, pathlib
+from concurrent.futures import ThreadPoolExecutor
+import numpy as np, rasterio, shapely
+import pyarrow.compute as pc, pyarrow.dataset as ds, pyarrow.fs as pafs, pyarrow.parquet as pq
+from pyproj import Transformer
+from rasterio.features import rasterize
+from rasterio.transform import from_origin
+from rasterio.windows import from_bounds
+from scipy import ndimage as nd
+
+os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
+GEM = "https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0"
+OVERTURE = "overturemaps-us-west-2/release/2026-12-16.0"
+DX = 3.0            # simulation grid, m
+P5_LIMIT = 2.0      # P5 further than this from the bare-earth DTM is roof or canopy, not street
+KERB, DRAIN_DEPTH, POND = 0.15, 1.8, 0.08
+WIDTH = dict(motorway=16, trunk=16, primary=14, secondary=11, tertiary=9, residential=6,
+             unclassified=6, living_street=5, service=4.5, unknown=4.5, pedestrian=4)
+# surface classes shared with web/sim.js
+YARD, ROAD, GREEN, DRAIN, WATER, BUILDING = range(6)
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--lon", type=float, default=77.65458)
+ap.add_argument("--lat", type=float, default=12.94841)
+ap.add_argument("--size", type=float, default=1998)
+ap.add_argument("--name", default="Challaghatta valley, Bengaluru")
+ap.add_argument("--cache", default=None)
+ap.add_argument("--out", default=str(pathlib.Path(__file__).resolve().parents[1] / "web/data"))
+A = ap.parse_args()
+
+# ---------- fetch ----------
+def fmt(n): return f"m{-n}" if n < 0 else str(n)
+def gfmt(n): return f"m{-n}" if n < 0 else f"p{n}"
+lo, la = int(np.floor(A.lon)), int(np.floor(A.lat))
+cell = f"{gfmt(la // 10 * 10)}_{gfmt(lo // 10 * 10)}/w{fmt(lo)}s{fmt(la)}"
+
+def gem(kind, band):
+    with rasterio.open(f"/vsicurl/{GEM}/{cell}/{kind}/zall/mosaic.tif") as d:
+        x, y = Transformer.from_crs(4326, d.crs, always_xy=True).transform(A.lon, A.lat)
+        x0, y1 = np.floor((x - A.size / 2) / 15) * 15, np.ceil((y + A.size / 2) / 15) * 15
+        m = 150             # margin so that smoothing has neighbours
+        w = from_bounds(x0 - m, y1 - A.size - m, x0 + A.size + m, y1 + m, d.transform).round_offsets().round_lengths()
+        return d.read(band, window=w).astype(float), d.window_transform(w), d.crs, x0, y1
+
+(p5, gt, crs, X0, Y1), (dtm, *_ ) = gem("dsm", 2), gem("dtm", 1)
+N = int(A.size // DX)
+to_ll = Transformer.from_crs(crs, 4326, always_xy=True)
+to_xy = Transformer.from_crs(4326, crs, always_xy=True)
+xs, ys = to_ll.transform([X0, X0 + A.size, X0, X0 + A.size], [Y1, Y1, Y1 - A.size, Y1 - A.size])
+bbox = min(xs), min(ys), max(xs), max(ys)
+
+def overture(path):
+    f = pathlib.Path(A.cache) / (path.split("=")[-1] + f"_{A.lon}_{A.lat}.parquet") if A.cache else None
+    if f and f.exists(): t = pq.read_table(f)
+    else:
+        s3 = pafs.S3FileSystem(anonymous=True, region="us-west-2", proxy_options=os.environ.get("HTTPS_PROXY"))
+        d = ds.dataset(f"{OVERTURE}/{path}/", filesystem=s3, format="parquet")
+        b = lambda k: pc.field("bbox", k)
+        q = (b("xmin") < bbox[2]) & (b("xmax") > bbox[0]) & (b("ymin") < bbox[3]) & (b("ymax") > bbox[1])
+        want = ["geometry", "subtype", "class", "names", "height", "num_floors", "road_flags"]
+        t = d.to_table(columns=[c for c in want if c in d.schema.names], filter=q)
+        if f: f.parent.mkdir(parents=True, exist_ok=True); pq.write_table(t, f)
+    rows = t.to_pylist()
+    g = shapely.from_wkb([r.pop("geometry") for r in rows])
+    g = shapely.transform(g, lambda a: np.column_stack(to_xy.transform(a[:, 0], a[:, 1])))
+    return list(zip(rows, g))
+
+with ThreadPoolExecutor(4) as ex:
+    roads, blds, water, land = ex.map(overture, ["theme=transportation/type=segment", "theme=buildings/type=building",
+                                                 "theme=base/type=water", "theme=base/type=land_use"])
+print("overture:", len(roads), "segments", len(blds), "buildings", len(water), "water", len(land), "land use")
+
+# ---------- ground surface from the 5th percentile ----------
+res = p5 - dtm
+ok = np.isfinite(res) & (np.abs(res) <= P5_LIMIT)
+hole = ~np.isfinite(dtm)
+if hole.any():
+    i = nd.distance_transform_edt(hole, return_distances=False, return_indices=True); dtm = dtm[tuple(i)]
+def smooth(sig):        # normalised Gaussian over the accepted P5 cells only
+    w = nd.gaussian_filter(ok.astype(float), sig)
+    return nd.gaussian_filter(np.where(ok, res, 0), sig) / np.maximum(w, 1e-9), w
+near, wn = smooth(1.0); far, _ = smooth(6.0)
+a = np.clip(wn / 0.3, 0, 1)
+ground15 = dtm + a * near + (1 - a) * far
+core = np.s_[10:-10, 10:-10]
+stats = dict(p5_used=float(ok[core].mean()), p5_minus_dtm_median=float(np.nanmedian((p5 - dtm)[core])),
+             rms_vs_p5=float(np.sqrt(np.mean((ground15 - p5)[core][ok[core]] ** 2))))
+print("P5:", {k: round(v, 3) for k, v in stats.items()})
+
+cx, cy = X0 + (np.arange(N) + .5) * DX, Y1 - (np.arange(N) + .5) * DX
+rr = (gt.f - cy) / 15 - .5; cc = (cx - gt.c) / 15 - .5
+z = nd.map_coordinates(ground15, np.meshgrid(rr, cc, indexing="ij"), order=3, mode="nearest")
+
+# ---------- rasterise the city ----------
+T = from_origin(X0, Y1, DX, DX)
+box = shapely.box(X0, Y1 - A.size, X0 + A.size, Y1)
+def burn(gs, touch=False, dtype="uint8"):
+    gs = [g if isinstance(g, tuple) else (g, 1) for g in gs]
+    return rasterize(gs, (N, N), transform=T, all_touched=touch, dtype=dtype) if gs else np.zeros((N, N), dtype)
+
+carriage = [(r, g, WIDTH[r["class"]]) for r, g in roads
+            if r["subtype"] == "road" and r["class"] in WIDTH and g.intersects(box)
+            and not any(f and "is_tunnel" in (f.get("values") or []) for f in (r.get("road_flags") or []))]
+road = burn([g.buffer(w / 2, cap_style="flat") for _, g, w in carriage], True) > 0
+main_names = sorted({(r["names"] or {}).get("primary") for r, _, _ in carriage} - {None})
+names = [""] + main_names[:254]
+name = burn([(g.buffer(w / 2 + 1), names.index(r["names"]["primary"])) for r, g, w in sorted(carriage, key=lambda t: t[2])
+             if r["names"] and r["names"].get("primary") in names], True, "uint8")
+pools = {"swimming_pool", "wastewater", "sea", "ocean"}
+lines = [g for r, g in water if "Line" in g.geom_type and g.intersects(box)]
+still = {"lake", "pond", "water", "basin", "reservoir"}
+areas = [(r, g) for r, g in water if "Polygon" in g.geom_type and g.intersects(box) and r["class"] not in pools and g.area > 600]
+narrow = lambda r, g: r["class"] not in still or 2 * g.area / g.length < 14      # long thin polygons are channels, not lakes
+lake = burn([g for r, g in areas if not narrow(r, g)]) > 0
+lines += [g for r, g in areas if narrow(r, g)]
+GREENS = {"park", "garden", "grass", "playground", "pitch", "recreation_ground", "forest", "meadow", "cemetery", "golf_course", "nature_reserve"}
+green = burn([g for r, g in land if (r["class"] in GREENS or r["subtype"] in {"park", "recreation"}) and "Polygon" in g.geom_type
+              and g.area < 4e5]) > 0
+drain_raw = burn([g.buffer(1.8) for g in lines], True) > 0
+B = [(r, g) for r, g in blds if "Polygon" in g.geom_type and g.area > 20 and box.contains(g.centroid)]
+bid = burn([(g, i + 1) for i, (r, g) in enumerate(B)], False, "uint16")
+bid[road | drain_raw | lake] = 0
+
+# ---------- drain bed: connect the network and make it run downhill ----------
+D8 = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+skel = drain_raw | lake
+lab, nl = nd.label(skel); size = nd.sum(skel, lab, range(1, nl + 1))
+edge = np.zeros((N, N), bool); edge[[0, -1]] = edge[:, [0, -1]] = True
+cand = np.where(skel & edge & drain_raw)
+seeds = sorted(zip(z[cand], *cand))
+outlet = seeds[0][1:]                                      # lowest point where a drain leaves the map
+for s in seeds: 
+    if s[0] < seeds[0][0] + 1.0 and size[lab[s[1], s[2]] - 1] > size[lab[outlet] - 1]: outlet = s[1:]
+dist = np.full((N, N), np.inf); par = np.full((N, N, 2), -1, int); dist[outlet] = 0; h = [(0., *outlet)]
+order = []
+while h:                                                   # cheapest route: along drains, else streets, else yards
+    d, i, j = heapq.heappop(h)
+    if d > dist[i, j]: continue
+    order.append((i, j))
+    for a_, b_ in D8:
+        u, v = i + a_, j + b_
+        if 0 <= u < N and 0 <= v < N:
+            step = 1 if skel[u, v] else 12 if road[u, v] else 400 if bid[u, v] else 30
+            if d + step < dist[u, v]: dist[u, v] = d + step; par[u, v] = i, j; heapq.heappush(h, (d + step, u, v))
+drain = drain_raw.copy(); added = 0
+for k in range(1, nl + 1):
+    if size[k - 1] * DX * DX < 900: drain[(lab == k) & drain_raw] = False; continue
+    ii, jj = np.where(lab == k); m = np.argmin(dist[ii, jj]); i, j = ii[m], jj[m]
+    while i >= 0:
+        if not skel[i, j]: drain[i, j] = True; added += 1
+        i, j = par[i, j]
+drain &= ~lake; bid[drain] = 0
+bed = nd.gaussian_filter(z, 3) - DRAIN_DEPTH
+wet = drain | lake
+for i, j in reversed(order):                               # upstream to downstream: only ever carve down
+    if wet[i, j]:
+        a_, b_ = par[i, j]
+        if a_ >= 0: bed[a_, b_] = min(bed[a_, b_], bed[i, j] - 0.0008 * DX)
+print("drain cells", int(drain.sum()), "linked by inference", added, "carved beyond design depth (m, p95)",
+      round(float(np.percentile((z - bed)[drain] - DRAIN_DEPTH, 95)), 2))
+
+# ---------- combine; remove false pits ----------
+zz = z.copy(); zz[road] -= KERB
+lakes, k = nd.label(lake)
+for q in range(1, k + 1): zz[lakes == q] = np.percentile(z[lakes == q], 20) - 0.6
+zz[drain] = np.minimum(zz, bed)[drain]
+free = bid == 0
+lab, _ = nd.label(free)                                    # courtyards with no way out belong to the building around them
+keep = np.unique(lab[free & (road | drain | edge)]); shut = free & ~np.isin(lab, keep)
+fill = np.full((N, N), np.inf); h = []
+for i, j in zip(*np.where((edge | wet) & free & ~shut)): fill[i, j] = zz[i, j]; h.append((zz[i, j], i, j))
+heapq.heapify(h)
+while h:
+    e, i, j = heapq.heappop(h)
+    if e > fill[i, j]: continue
+    for a_, b_ in D8:
+        u, v = i + a_, j + b_
+        if 0 <= u < N and 0 <= v < N and free[u, v] and not shut[u, v]:
+            f = max(zz[u, v], e + 0.0005 * DX)
+            if f < fill[u, v]: fill[u, v] = f; heapq.heappush(h, (f, u, v))
+pit = np.where(free & ~shut & ~wet, fill - zz, 0)
+print("pits deeper than", POND, "m on", round(100 * float((pit > POND).mean()), 1), "% of cells; filled to", POND)
+zz = np.where(pit > POND, fill - POND, zz)
+
+surf = np.full((N, N), YARD, "uint8")
+surf[green] = GREEN; surf[road] = ROAD; surf[lake] = WATER; surf[drain] = DRAIN; surf[(bid > 0) | shut] = BUILDING
+
+# ---------- write ----------
+base = float(np.floor(zz.min()))
+b64 = lambda a: base64.b64encode(a.tobytes()).decode()
+def rle(a):
+    a = a.ravel(); i = np.flatnonzero(np.r_[True, a[1:] != a[:-1]]); n = np.diff(np.r_[i, a.size])
+    return [b64(a[i]), b64(n.astype("<u4"))]
+out = pathlib.Path(A.out); out.mkdir(parents=True, exist_ok=True)
+lon, lat = to_ll.transform(X0 + A.size / 2, Y1 - A.size / 2)
+json.dump(dict(name=A.name, n=N, dx=DX, base=base, centre=[round(lon, 5), round(lat, 5)], cell=cell, x0=X0, y1=Y1, stats=stats, names=names,
+               z=b64(np.round((zz - base) * 200).astype("<u2")), surf=rle(surf), road=rle(name), bld=rle(bid.astype("<u2"))),
+          open(out / "terrain.json", "w"))
+def ring(g):
+    g = g.simplify(.6); g = max(g.geoms, key=lambda q: q.area) if g.geom_type == "MultiPolygon" else g
+    a = np.array(g.exterior.coords)[:-1]
+    return np.round(np.column_stack([a[:, 0] - X0, Y1 - a[:, 1]]) * 10).astype(int).ravel().tolist()
+def tall(r, g):         # mapped height or floors where known, otherwise a typical value for the footprint
+    return r.get("height") or 3.2 * (r.get("num_floors") or (2 if g.area < 60 else 3 if g.area < 500 else 4))
+line = lambda g: np.round(np.column_stack([np.array(g.coords)[:, 0] - X0, Y1 - np.array(g.coords)[:, 1]]), 1).ravel().tolist()
+json.dump(dict(buildings=[[round(tall(r, g), 1)] + ring(g) for r, g in B],
+               roads=[[w, names.index((r["names"] or {}).get("primary") or "") if ((r["names"] or {}).get("primary") or "") in names else 0] + line(g)
+                      for r, g, w in carriage if g.geom_type == "LineString"]),
+          open(out / "scene.json", "w"), separators=(",", ":"))
+print("grid", N, "relief", round(float(zz.max() - zz.min()), 1), "m; surface shares",
+      {n: round(float((surf == i).mean()), 3) for i, n in enumerate("yard road green drain water building".split())})

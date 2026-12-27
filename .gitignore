@@ -1,0 +1,10 @@
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+cache/
+*.parquet
+.env
+.env.*
+.DS_Store
