@@ -23,6 +23,7 @@ Press `Ctrl+C` in the terminal to stop. Opening `index.html` directly as a file 
 ## Files
 - `web/sim.js`: physics only, also the worker. `web/levels.js`: levels and scoring. `web/game.js`: 3D scene and game flow.
 - `tools/build_terrain.py`: makes `web/data/` from GEM-15 and Overture Maps.
+- `tools/build_heights.py`: improves the building heights in `web/data/scene.json`. Run it after `build_terrain.py`.
 - `tools/build_local.py`: makes `web/data/local.json` and `web/data/drains_kgis.json` from bharatlas.
 - `tests/`: `node --test tests/*.test.mjs`
 
@@ -33,6 +34,9 @@ Press `Ctrl+C` in the terminal to stop. Opening `index.html` directly as a file 
 - Kerbs (15 cm), drain depth (1.8 m, always running downhill) and street inlets are typical values, not surveyed. False pits deeper than 8 cm are filled.
 
 Place names on the map come from Overture (divisions, land use, water and main roads).
+
+## Building heights
+Mapped heights or floor counts where they exist (about 1% of buildings), then Google Open Buildings 2.5D Temporal (2023) with a local correction, then a typical height by footprint. Average error is about 4 m, tested on 1,893 buildings around the site. For show only: the water treats every building as solid.
 
 ## Local records
 From [bharatlas](https://bharatlas.com), for information only. The water simulation does not use them. The wave button beside the map shows the old lake and the drains.
@@ -56,7 +60,7 @@ This is for awareness. It is not a flood forecast.
 Free play works anywhere GEM-15 has data (not China, Russia, Mongolia, Greenland or Antarctica) if the 2 km square sits inside one 1-degree cell and has a mapped drain. The three levels are tuned to this site: update `win`, `drop` and `home` in `levels.js`.
 
 ## Credits
-GEM-15, Google (CC BY 4.0). Overture Maps Foundation, © OpenStreetMap contributors (ODbL), with building outlines from Google Open Buildings and Microsoft. three.js (MIT).
+GEM-15, Google (CC BY 4.0). Overture Maps Foundation, © OpenStreetMap contributors (ODbL), with building outlines from Google Open Buildings and Microsoft. Building heights: Open Buildings 2.5D Temporal, Google (CC BY 4.0). three.js (MIT).
 
 Local records via bharatlas: Central Water Commission, India-WRIS (CC0); OpenCity / Oorvani Foundation (CC0); Central Ground Water Board, via CoRE Stack (CC BY 4.0); K-GIS and KSRSAC, Government of Karnataka, KLCDA/EMPRI, OpenCity and India-WRIS (K-GIS terms, non-commercial).
 
