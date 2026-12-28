@@ -8,6 +8,22 @@ const store = { get() { try { return JSON.parse(localStorage.getItem('drop-journ
 const ICON = { clean: 'M5 21h14M8 21l1-9h6l1 9M12 12V3M9 3h6', litter: 'M6 8h12l-1 13H7zM9 8V5h6v3', garden: 'M12 21v-9M12 12c0-5 3-8 8-8 0 5-3 8-8 8M12 15c0-4-3-6-7-6 0 4 3 6 7 6', pit: 'M4 7c0-4 16-4 16 0s-16 4-16 0v10c0 4 16 4 16 0V7', pave: 'M3 3h8v8H3zM13 13h8v8h-8zM13 3h8v8h-8zM3 13h8v8H3z', wall: 'M3 6h18v12H3zM3 12h18M9 6v6M15 12v6', bump: 'M2 17c4 0 5-7 10-7s6 7 10 7z', object: 'M3 19l4-8 5-3 6 4 3 7z', drop: 'M12 3c4 6 6 8 6 11a6 6 0 0 1-12 0c0-3 2-5 6-11z' };
 const TOOL = { drop: ['Drop', 'Tap where the drop should land.'], clean: ['Clear inlet', 'Tap a pink, litter-choked inlet to clear it.'], litter: ['Litter', 'Tap an inlet to choke it with litter.'], bump: ['Speed breaker', 'Tap a street. It is laid across, 10 cm high.'],
   object: ['Rubble', 'Tap to drop a rubble pile. Water has to go around it.'], wall: ['Wall', 'Tap beside a building. The wall lines up with that side.'], garden: ['Rain garden', 'Tap open ground or a street edge. Soaks slowly, holds a lot.'], pit: ['Recharge pit', 'Tap to dig a pit that sends water underground.'], pave: ['Soaking paving', 'Tap a street to lay paving that lets water through.'] };
+ICON.inlet = 'M4 5h16v14H4zM8 5v14M12 5v14M16 5v14'; ICON.home = 'M3 12l9-8 9 8M6 10v10h12V10M10 20v-6h4v6';
+/* What each icon on the map means. Same icons as the toolbar: [name, meaning, badge colour, icon colour]. */
+const KEY = {
+  drop: ['Your drop', 'Where it lands, then where it is now', '#25b9f0', '#06263a'],
+  home: ['Marked home', 'The home to keep dry', '#ff4f8b', '#2b0013'],
+  litter: ['Blocked inlet', 'Choked with litter, so water stays on the street', '#ff4f8b', '#2b0013'],
+  inlet: ['Open inlet', 'Takes street water down to the storm drain', '#0b5c86', '#ffffff'],
+  clean: ['Cleared inlet', 'You cleared this one, so it takes water again', '#c9f26b', '#1d3300'],
+  bump: ['Speed breaker', 'Holds water back until it is 10 cm deep', '#ffd23f', '#33270a'],
+  object: ['Rubble', 'Solid. Water has to go around it', '#d9c3b4', '#33211a'],
+  wall: ['Wall', 'Blocks water up to 60 cm and turns it aside', '#ffffff', '#33211a'],
+  garden: ['Rain garden', 'Holds water and soaks it in slowly', '#7fdc86', '#0b3312'],
+  pit: ['Recharge pit', 'Sends water underground quickly', '#b9a5ff', '#1e1147'],
+  pave: ['Soaking paving', 'Lets some water through the street', '#f2b880', '#3a1d05'],
+};
+const svg = t => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${ICON[t]}"/></svg>`;
 const GUESS = { drain: 'Into a drain', leave: 'Out of the area', pond: 'Stuck in a puddle', soak: 'Into the soil', home: 'At a doorstep' };
 const WHY = { land: 'Splash. The drop joins the water already running here.', inlet: 'Down the inlet. It is now in the pipe to the storm drain.', outfall: 'Out of the pipe and into the storm drain.', drain: 'In the storm drain, heading for Bellandur Lake.', garden: 'In a rain garden. Plants slow it and the soil drinks.', pave: 'On soaking paving. Some water slips through the gaps.', pit: 'In a recharge pit, on its way to groundwater.',
   held: 'Held behind the crest. It waits for the water to rise.', over: 'The water is higher than the crest. Over it goes.', wall: 'A solid object blocks the way, so the water slides along it.', film: 'A thin film. Friction with the ground holds it back.', pool: 'Water is pooling here. The drop has to wait its turn.', fast: 'Speeding up: steeper ground or deeper water.', slow: 'Slowing down: flatter ground or rougher surface.', run: 'Running steadily downhill.' };
@@ -112,6 +128,22 @@ function moveTracers(dt) {
   tracers.geometry.attributes.position.needsUpdate = true;
 }
 
+/* ---------- icon badges: they face the camera and keep the same size on screen ---------- */
+const badges = new THREE.Group(), badgeLooks = {}; topScene.add(badges);
+function badgeLook(type) {
+  if (badgeLooks[type]) return badgeLooks[type];
+  const c = document.createElement('canvas'), g = c.getContext('2d'), [, , back, ink] = KEY[type]; c.width = c.height = 128;
+  g.beginPath(); g.arc(64, 64, 58, 0, 2 * Math.PI); g.fillStyle = back; g.fill(); g.lineWidth = 7; g.strokeStyle = '#0c3b3a'; g.stroke();
+  g.translate(25, 25); g.scale(3.25, 3.25); g.lineWidth = 2.2; g.lineJoin = g.lineCap = 'round'; g.strokeStyle = ink; g.stroke(new Path2D(ICON[type]));
+  const map = new THREE.CanvasTexture(c); map.encoding = THREE.sRGBEncoding;
+  return badgeLooks[type] = new THREE.SpriteMaterial({ map, sizeAttenuation: false, depthWrite: false, fog: false });
+}
+function badge(type, x, y, up, px) {             // px: size on screen
+  const s = new THREE.Sprite(badgeLook(type)); s.position.copy(pos(x, y, up)); s.userData.px = px; s.renderOrder = 5; fitBadge(s); return s;
+}
+function fitBadge(s) { s.scale.setScalar(s.userData.px / innerHeight * 2 * Math.tan(camera.fov * Math.PI / 360)); }
+addEventListener('resize', () => { for (const g of [badges, marks]) for (const s of g.children) if (s.isSprite) fitBadge(s); });
+
 /* ---------- things placed on the map ---------- */
 function drawItem(o) {
   const g = new THREE.Group(), add = (geo, color, x = 0, y = 0, z = 0) => { const q = new THREE.Mesh(geo, lam({ color, flatShading: true })); q.position.set(x, y, z); g.add(q); return q; }, lie = r => { g.rotation.y = -r; };
@@ -121,7 +153,7 @@ function drawItem(o) {
   if (o.type === 'garden') { add(new THREE.CylinderGeometry(5, 5.2, .7, 9), '#6b4a36', 0, .1); for (let i = 0; i < 16; i++) { const r = 4 * Math.sqrt((i + .5) / 16), a = i * 2.4; add(new THREE.ConeGeometry(.7, 2.2 + i % 3 * .6, 5), i % 4 ? '#4fa457' : '#ff7eb0', Math.cos(a) * r, 1.3, Math.sin(a) * r); } }
   if (o.type === 'pit') { add(new THREE.TorusGeometry(2, .5, 8, 22), '#e8e3da', 0, .7).rotation.x = Math.PI / 2; add(new THREE.CylinderGeometry(1.8, 1.8, .3, 20), '#123b47', 0, .4); }
   if (o.type === 'pave') for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) add(new THREE.BoxGeometry(2.6, .35, 2.6), (a + b) % 2 ? '#cfd8b4' : '#b9c795', a * 3, .1, b * 3);
-  g.position.copy(pos(o.x, o.y, .2)); if (o.type === 'pave') { const e = 5, sx = Math.atan((zAt(o.x + e, o.y) - zAt(o.x - e, o.y)) * VE / (2 * e)), sy = Math.atan((zAt(o.x, o.y + e) - zAt(o.x, o.y - e)) * VE / (2 * e)); g.rotation.set(-sy, 0, sx); } decor.add(g); return g;
+  g.position.copy(pos(o.x, o.y, .2)); if (o.type === 'pave') { const e = 5, sx = Math.atan((zAt(o.x + e, o.y) - zAt(o.x - e, o.y)) * VE / (2 * e)), sy = Math.atan((zAt(o.x, o.y + e) - zAt(o.x, o.y - e)) * VE / (2 * e)); g.rotation.set(-sy, 0, sx); } decor.add(g); badges.add(badge(o.type, o.x, o.y, 11, 36)); return g;
 }
 function drawMarks() {
   marks.clear(); (phase === 'plan' ? topScene : scene).add(marks);        // on top only while planning
@@ -129,8 +161,10 @@ function drawMarks() {
   const make = (l, geo, color, up) => { const m = new THREE.InstancedMesh(geo, lam({ color, flatShading: true }), l.length), M = new THREE.Matrix4(); l.forEach((k, i) => { const p = pos(k.x, k.y, up); m.setMatrixAt(i, M.makeTranslation(p.x, p.y, p.z)); }); marks.add(m); };
   const bad = list.filter(k => k.clog > .5), ok = list.filter(k => k.clog <= .5); make(ok, new THREE.BoxGeometry(3.6, .5, 3.6), '#134e4a', .2); make(ok, new THREE.BoxGeometry(2.6, .7, .7), '#4fd8ee', .3);
   make(bad, new THREE.BoxGeometry(4.4, .6, 4.4), '#3a2b33', .3); make(bad, new THREE.TetrahedronGeometry(2.9), '#ff4f8b', 1.7); make(bad, new THREE.OctahedronGeometry(1.3), '#ffe9f1', 2.8);
+  const cleared = new Set(items.filter(o => o.type === 'clean').map(o => o.id));
+  for (const k of list) { const type = k.clog > .5 ? 'litter' : cleared.has(k.id) ? 'clean' : 'inlet'; const s = badge(type, k.x, k.y, 8, type === 'clean' ? 34 : 26); s.userData.at = [k.x, k.y]; marks.add(s); }
 }
-function redraw() { decor.clear(); for (const o of items) if (o.type !== 'clean' && o.type !== 'litter') drawItem(o); for (const k of inlets) k.clog = L.clog; for (const o of items) if (o.type === 'clean' || o.type === 'litter') { const k = inlets.find(k => k.id === o.id); if (k) k.clog = o.type === 'clean' ? 0 : .95; } drawMarks(); }
+function redraw() { decor.clear(); badges.clear(); if (home) { const b = scenery.buildings[home - 1]; badges.add(badge('home', b[1] / 10, b[2] / 10, b[0] * 1.15 + 9, 42)); } for (const o of items) if (o.type !== 'clean' && o.type !== 'litter') drawItem(o); for (const k of inlets) k.clog = L.clog; for (const o of items) if (o.type === 'clean' || o.type === 'litter') { const k = inlets.find(k => k.id === o.id); if (k) k.clog = o.type === 'clean' ? 0 : .95; } drawMarks(); }
 
 const seg = (px, py, ax, ay, bx, by) => { const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1))), x = ax + t * dx, y = ay + t * dy; return { d: Math.hypot(px - x, py - y), x, y, ang: Math.atan2(dy, dx), len: Math.hypot(dx, dy), mx: (ax + bx) / 2, my: (ay + by) / 2 }; };
 function snap(type, x, y) {                    // turn a tap into a sensible placement, or say why not
@@ -175,9 +209,17 @@ other.onmessage = ({ data: m }) => { if (m.type === 'result') { base = m.result;
 for (const w of [me, other]) w.onerror = () => { $('load').hidden = false; $('load').textContent = 'The water simulation could not start in this browser. Try a recent Chrome, Safari or Firefox.'; };
 
 /* ---------- flow of the game ---------- */
-const show = (...on) => { for (const i of ['menu', 'brief', 'plan', 'hud', 'why', 'ctl', 'cam', 'over', 'results', 'about']) $(i).hidden = !on.includes(i); };
+const show = (...on) => { for (const i of ['menu', 'brief', 'plan', 'hud', 'why', 'ctl', 'cam', 'over', 'results', 'about']) $(i).hidden = !on.includes(i); drawKey(on.includes('cam') && !on.includes('over')); };
+/* ---------- map key: only the icons that can appear in this level ---------- */
+let keyOn = store.get().key ?? innerWidth > 700;
+function drawKey(allowed) {
+  $('key').hidden = !(keyOn && allowed && L); $('ky').setAttribute('aria-pressed', keyOn); if ($('key').hidden) return;
+  const blocked = L.clog > .5, seen = { drop: true, home: !!L.home, litter: blocked || L.tools.litter, inlet: !blocked };
+  $('keyRows').innerHTML = Object.entries(KEY).filter(([t]) => t in seen ? seen[t] : L.tools[t]).map(([t, [name, text, back, ink]]) => `<li><i style="background:${back};color:${ink}">${svg(t)}</i><span><b>${name}</b>${text}</span></li>`).join('');
+}
+$('ky').onclick = () => { keyOn = !keyOn; store.set({ key: keyOn }); drawKey(true); };
 function menu() {
-  phase = 'menu'; L = null; playing = false; me.postMessage({ type: 'pause' }); other.postMessage({ type: 'pause' }); decor.clear(); marks.clear(); dropObj.visible = ring.visible = rain.visible = trail.visible = false; if (home) { home = null; drawBuildings(); } setDepth(new Float32Array(win[2] * win[3]));
+  phase = 'menu'; L = null; playing = false; me.postMessage({ type: 'pause' }); other.postMessage({ type: 'pause' }); decor.clear(); badges.clear(); marks.clear(); dropObj.visible = ring.visible = rain.visible = trail.visible = false; if (home) { home = null; drawBuildings(); } setDepth(new Float32Array(win[2] * win[3]));
   const s = store.get(), won = s.won || {}; $('cards').innerHTML = LEVELS.map(l => `<button data-l="${l.id}"><b>${l.title}</b><span>${l.theme}</span>${won[l.id] ? '<i>Done</i>' : ''}</button>`).join(''); show('menu'); Object.assign(cam, { tx: 1420, ty: 1330, td: 1150, te: .6 });
 }
 $('cards').onclick = e => { const b = e.target.closest('[data-l]'); if (b) open(b.dataset.l); };
@@ -191,7 +233,7 @@ function open(id, keep) {
   drawTools(); say(TOOL[tool][1]); show('brief', 'plan', 'cam'); const c = [(win[0] + win[2] / 2) * 3, (win[1] + win[3] / 2) * 3]; if (h) { const b = scenery.buildings[h - 1]; c[0] = b[1] / 10; c[1] = b[2] / 10; } Object.assign(cam, { tx: c[0], ty: c[1] + 20, td: h ? 330 : 470, te: .95, ta: .25, a: .25 });
 }
 function drawTools() {
-  $('tools').innerHTML = [...(phase === 'run' ? [] : ['drop']), ...Object.keys(L.tools)].map(t => `<button data-t="${t}" aria-pressed="${t === tool}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${ICON[t]}"/></svg>${TOOL[t][0]}${t !== 'drop' && L.tools[t] < 99 ? `<span class="num">${left(t)}</span>` : ''}</button>`).join('') + (phase === 'run' ? '' : `<button data-t="undo" ${items.length ? '' : 'disabled'}>Undo</button>`);
+  $('tools').innerHTML = [...(phase === 'run' ? [] : ['drop']), ...Object.keys(L.tools)].map(t => `<button data-t="${t}" aria-pressed="${t === tool}">${svg(t)}${TOOL[t][0]}${t !== 'drop' && L.tools[t] < 99 ? `<span class="num">${left(t)}</span>` : ''}</button>`).join('') + (phase === 'run' ? '' : `<button data-t="undo" ${items.length ? '' : 'disabled'}>Undo</button>`);
 }
 $('tools').onclick = e => { const b = e.target.closest('[data-t]'); if (!b) return; if (b.dataset.t === 'undo') { items.pop(); redraw(); say('Took the last one back.'); } else { tool = b.dataset.t; say(TOOL[tool][1]); } drawTools(); };
 $('guess').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.id === 'start') return start(); guess = b.dataset.g; for (const o of $('guess').querySelectorAll('[data-g]')) o.setAttribute('aria-pressed', o === b); };
@@ -250,6 +292,12 @@ $('aboutBtn').onclick = () => { show('menu', 'over', 'about'); $('aClose').focus
 /* ---------- camera and touch ---------- */
 const ray = new THREE.Raycaster();
 function pick(cx, cy) { ray.setFromCamera(new THREE.Vector2(cx / innerWidth * 2 - 1, 1 - cy / innerHeight * 2), camera); const o = ray.ray.origin, d = ray.ray.direction, H = half(); for (let t = 10, s = 4; t < 4000; t += s) { const x = o.x + d.x * t + H, y = o.z + d.z * t + H; if (x < 0 || y < 0 || x > 2 * H || y > 2 * H) continue; if (o.y + d.y * t <= zAt(x, y) * VE) { let a = t - s, b = t; for (let i = 0; i < 12; i++) { const m = (a + b) / 2; o.y + d.y * m <= zAt(o.x + d.x * m + H, o.z + d.z * m + H) * VE ? b = m : a = m; } return [o.x + d.x * b + H, o.z + d.z * b + H]; } } return null; }
+/* With an inlet tool, a tap on an inlet's badge means that inlet, not the ground seen behind the badge. */
+function pickInlet(cx, cy) {
+  if (phase === 'menu' || (tool !== 'clean' && tool !== 'litter')) return null;
+  ray.setFromCamera(new THREE.Vector2(cx / innerWidth * 2 - 1, 1 - cy / innerHeight * 2), camera);
+  const hit = ray.intersectObjects(marks.children.filter(o => o.isSprite))[0]; return hit ? hit.object.userData.at : null;
+}
 const pt = new Map(); let moved = 0, two = null; const cv = $('c');
 cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pt.set(e.pointerId, [e.clientX, e.clientY]); if (pt.size === 1) moved = 0; two = null; };
 cv.onpointermove = e => {
@@ -258,7 +306,7 @@ cv.onpointermove = e => {
   if (e.buttons === 2 || e.shiftKey || (phase === 'run' && following)) { cam.ta -= dx * .006; cam.te = Math.max(.3, Math.min(1.45, cam.te + dy * .005)); }
   else { const k = cam.d * .0011, c = Math.cos(cam.a), s = Math.sin(cam.a); cam.tx -= (dx * c + dy * s) * k; cam.ty -= (dy * c - dx * s) * k; cam.x = cam.tx = Math.max(0, Math.min(2 * half(), cam.tx)); cam.y = cam.ty = Math.max(0, Math.min(2 * half(), cam.ty)); }
 };
-const up = e => { if (pt.delete(e.pointerId) && e.type === 'pointerup' && !pt.size && moved < 7 && e.button === 0) { const p = pick(e.clientX, e.clientY); if (p) tap(...p); } two = null; }; cv.onpointerup = up; cv.onpointercancel = up; cv.oncontextmenu = e => e.preventDefault();
+const up = e => { if (pt.delete(e.pointerId) && e.type === 'pointerup' && !pt.size && moved < 7 && e.button === 0) { const p = pickInlet(e.clientX, e.clientY) || pick(e.clientX, e.clientY); if (p) tap(...p); } two = null; }; cv.onpointerup = up; cv.onpointercancel = up; cv.oncontextmenu = e => e.preventDefault();
 const zoom = f => { cam.td = Math.max(60, Math.min(1500, cam.td * f)); }; cv.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(e.deltaY * .001)); }, { passive: false });
 $('zi').onclick = () => zoom(.75); $('zo').onclick = () => zoom(1.33); $('rl').onclick = () => { cam.ta += .5; }; $('rr').onclick = () => { cam.ta -= .5; };
 cv.onkeydown = e => { const k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (k) { const s = cam.d * .06; cam.tx += (k[0] * Math.cos(cam.a) + k[1] * Math.sin(cam.a)) * s; cam.ty += (k[1] * Math.cos(cam.a) - k[0] * Math.sin(cam.a)) * s; e.preventDefault(); } if (e.key === ' ' && phase === 'run') { $('pause').click(); e.preventDefault(); } if (e.key === '+' || e.key === '=') zoom(.8); if (e.key === '-') zoom(1.25); };
