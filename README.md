@@ -33,6 +33,33 @@ Press `Ctrl+C` in the terminal to stop. Opening `index.html` directly as a file 
 - Good cells are lightly smoothed (one-cell Gaussian; 0.2 m RMS change) to suppress noise, then resampled to 3 m.
 - Kerbs (15 cm), drain depth (1.8 m, always running downhill) and street inlets are typical values, not surveyed. False pits deeper than 8 cm are filled.
 
+## Natural drains and storm water drains
+The type comes from the Overture Maps `class` tag. The rule is in `tools/build_terrain.py`.
+
+| | Natural drain | Storm water drain |
+|---|---|---|
+| Overture class | `stream`, `river` | `drain`, `canal`, `ditch` |
+| Colour on the ground | green | grey |
+| Manning roughness | 0.045 | 0.025 |
+| Soaking | 10 mm per hour | 2 mm per hour |
+| Water the ground can take | 150 mm | 20 mm |
+
+- The physics values are typical, not measured on site. Both types use the same depth.
+- Where both tags overlap, storm water wins. Channels with no tag (short inferred links, narrow ponds) take the type of the nearest tagged one.
+- The main valley channel (C100) is tagged as a drain, although it may follow an old stream.
+- Natural drains here are in the west, around the golf course. None is inside a level, so they matter only in Free play.
+
+## Runway and taxiways
+The lines and aprons come from Overture Maps (OpenStreetMap). Taxiway widths are mapped. The runway width, 61 m (200 ft), is from [OurAirports](https://ourairports.com/airports/VOBG/). They are only drawn: the water treats them as open ground, which soaks up more rain than real tarmac. Painted markings are simplified. Building outlines that lie mostly on a runway or taxiway are left out as false detections (three here). So are outlines within 20 m of a runway edge (two here); whether those two are real is not known.
+
+## Covered drains
+Seven stretches of drain are tagged `tunnel` in OpenStreetMap, including C103 under the HAL Airport runway. They were mapped by volunteers, not surveyed.
+- The ground above keeps its normal height and surface. The dashed line on the map shows the route, and the dots show the open mouths.
+- Water goes from the upstream mouth to the downstream mouth. The flow is limited by the entrance, by friction in the box (Manning 0.015) and by the water level at the far end.
+- Every box is 3.6 m wide and 1.8 m high. This is assumed: the map gives no size.
+- Street inlets above a covered drain empty into it. If its far mouth is outside the simulated area, that water counts as having left.
+- Not modelled: travel time and storage inside the tunnel. Buildings above tunnels stay cut away where the game first drew an open drain.
+
 Place names on the map come from Overture (divisions, land use, water and main roads).
 
 ## Building heights
@@ -60,7 +87,7 @@ This is for awareness. It is not a flood forecast.
 Free play works anywhere GEM-15 has data (not China, Russia, Mongolia, Greenland or Antarctica) if the 2 km square sits inside one 1-degree cell and has a mapped drain. The three levels are tuned to this site: update `win`, `drop` and `home` in `levels.js`.
 
 ## Credits
-GEM-15, Google (CC BY 4.0). Overture Maps Foundation, © OpenStreetMap contributors (ODbL), with building outlines from Google Open Buildings and Microsoft. Building heights: Open Buildings 2.5D Temporal, Google (CC BY 4.0). three.js (MIT).
+GEM-15, Google (CC BY 4.0). Overture Maps Foundation, © OpenStreetMap contributors (ODbL), with building outlines from Google Open Buildings and Microsoft. Building heights: Open Buildings 2.5D Temporal, Google (CC BY 4.0). three.js (MIT). Runway width: OurAirports (public domain).
 
 Local records via bharatlas: Central Water Commission, India-WRIS (CC0); OpenCity / Oorvani Foundation (CC0); Central Ground Water Board, via CoRE Stack (CC BY 4.0); K-GIS and KSRSAC, Government of Karnataka, KLCDA/EMPRI, OpenCity and India-WRIS (K-GIS terms, non-commercial).
 

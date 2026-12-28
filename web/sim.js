@@ -8,18 +8,21 @@
 (function (root) {
 'use strict';
 const G = 9.81, DRY = 1e-4;
-const YARD = 0, ROAD = 1, GREEN = 2, DRAIN = 3, WATER = 4, BUILDING = 5, GARDEN = 6, PIT = 7, PAVE = 8;
-//             yard  road   green drain  water bld garden pit  paving
-const MANNING = [.030, .016, .050, .025, .030, .03, .060, .030, .020];
-const SOAK    = [5,    1,    20,   2,    0,    0,   150,  1200, 80];      // infiltration, mm per hour
-const STORE   = [.04,  .005, .15,  .02,  0,    0,   .60,  3.0,  .10];     // metres of water the ground can take
+const YARD = 0, ROAD = 1, GREEN = 2, DRAIN = 3, WATER = 4, BUILDING = 5, GARDEN = 6, PIT = 7, PAVE = 8, NATURAL = 9;
+// DRAIN is a storm water drain, NATURAL a stream. The values are typical, not measured on site.
+//             yard  road   green drain  water bld garden pit  paving natural
+const MANNING = [.030, .016, .050, .025, .030, .03, .060, .030, .020, .045];
+const SOAK    = [5,    1,    20,   2,    0,    0,   150,  1200, 80,   10];  // infiltration, mm per hour
+const STORE   = [.04,  .005, .15,  .02,  0,    0,   .60,  3.0,  .10,  .15]; // metres of water the ground can take
+const isDrain = s => s === DRAIN || s === NATURAL;
 const CLEAR = 1.15;                                                        // the drop keeps this far from building walls, m
+const CONCRETE = .015;                                                     // Manning roughness inside a covered drain
 const PLINTH = 0.15;                                                       // doorstep height of a home, m
 
 class Sim {
-  constructor({ w, h, dx, z, surf, bld, inlets = [], open = true, x0 = 0, y0 = 0 }) {   // x0, y0: map position of this window, m
+  constructor({ w, h, dx, z, surf, bld, inlets = [], tunnels = [], open = true, x0 = 0, y0 = 0 }) {   // x0, y0: map position of this window, m
     const N = w * h;
-    Object.assign(this, { w, h, dx, N, open, inlets, x0, y0 });
+    Object.assign(this, { w, h, dx, N, open, inlets, tunnels, x0, y0 });
     this.z = Float32Array.from(z); this.surf = Uint8Array.from(surf || new Uint8Array(N));
     this.bld = bld || new Uint16Array(N);
     this.d = new Float64Array(N); this.peak = new Float32Array(N);
@@ -75,8 +78,10 @@ class Sim {
     for (const k of this.inlets) {
       const H = d[k.cell];
       const Q = H < DRY ? 0 : (1 - k.clog) * Math.min(1.66 * 1.8 * H ** 1.5, .67 * .18 * Math.sqrt(2 * G * H), k.pipe);
-      const V = Math.min(Q * dt, H * A * .5); d[k.cell] -= V / A; d[k.out] += V / A; k.q = V / dt; vol.piped += V;
+      const V = Math.min(Q * dt, H * A * .5); d[k.cell] -= V / A; k.q = V / dt; vol.piped += V;
+      if (k.out < 0) vol.edge += V; else d[k.out] += V / A;       // out < 0: a covered drain takes it out of this window
     }
+    for (const t of this.tunnels) this.flowTunnel(t, dt);
     // momentum on faces
     const face = (i, j, q, c) => {
       const hi = d[i], hj = d[j];
@@ -120,6 +125,22 @@ class Sim {
     this.t += dt;
     if (this.drop && this.drop.state !== 'done') this.moveDrop(dt);
     return dt;
+  }
+  /* A covered drain carries water from its upstream mouth to its downstream mouth. The flow is the least of what the
+   * entrance lets in (weir, then orifice), what the box can carry (entrance loss and Manning friction) and the water there.
+   * Water inside the tunnel and its travel time are not modelled. */
+  flowTunnel(t, dt) {
+    const { d, z, solid, dx, vol } = this, A = dx * dx, open = c => !solid[c]; t.q = 0;
+    const into = t.into.filter(open), out = t.out.filter(open); if (!into.length || (!out.length && !t.leaves)) return;
+    let floor = Infinity, level = -Infinity, sum = 0; for (const c of into) { floor = Math.min(floor, z[c]); sum += d[c]; if (d[c] > DRY) level = Math.max(level, z[c] + d[c]); }
+    let end = t.leaves ? t.bedOut : Infinity; for (const c of out) end = Math.min(end, z[c] + d[c]);
+    const H = level - floor, head = level - end; if (!(H > DRY && head > 0)) return;
+    const f = Math.min(H, t.height), a = t.width * f, R = a / (t.width + 2 * f);
+    let Q = Math.min(1.7 * t.width * H ** 1.5, .6 * a * Math.sqrt(2 * G * H), a * Math.sqrt(2 * G * head / (1.5 + 2 * G * CONCRETE ** 2 * t.length / R ** (4 / 3))));
+    for (const k of this.inlets) if (k.tunnel === t.id) Q -= k.q;           // street inlets use part of the same box
+    const V = Math.min(Math.max(0, Q) * dt, sum * A * .5); if (!V) return;
+    for (const c of into) d[c] -= V / A * d[c] / sum; for (const c of out) d[c] += V / A / out.length;
+    if (!out.length) vol.edge += V; t.q = V / dt;
   }
   run(seconds) { const end = this.t + seconds; while (this.t < end - 1e-9) this.step(Math.min(this.timestep(), end - this.t)); }
 
@@ -176,7 +197,9 @@ class Sim {
     if (p.state === 'pipe') {
       let go = 1.5 * dt; p.speed = 1.5; const r = p.route;          // follow the pipe, which runs under streets and open ground
       while (go > 0 && p.leg < r.length) { const X = r[p.leg] - this.x0, Y = r[p.leg + 1] - this.y0, D = Math.hypot(X - p.x, Y - p.y); if (D <= go) { p.x = X; p.y = Y; p.leg += 2; go -= D; p.dist += D; } else { p.x += (X - p.x) * go / D; p.y += (Y - p.y) * go / D; p.dist += go; go = 0; } }
-      if (p.leg >= r.length) { p.state = 'flow'; p.why = 'outfall'; p.route = null; } return;
+      if (!p.tunnel && p.leg > p.join) { p.tunnel = true; p.why = 'tunnel'; }
+      if (p.x < 0 || p.y < 0 || p.x >= w * dx || p.y >= h * dx) return this.finish('edge');
+      if (p.leg >= r.length) { p.state = 'flow'; p.why = p.tunnel ? 'mouth' : 'outfall'; p.route = null; p.tunnel = false; } return;
     }
     let i = this.cell(p.x, p.y); const was = p.speed, s = this.surf[i], H = this.d[i];
     const X = i % w, Y = i / w | 0;
@@ -187,9 +210,11 @@ class Sim {
     if (k && k.q > 0) {                              // the grate wins if it takes at least half the water passing here
       const by = Math.hypot(...this.cellVelocity(i)) * H * dx;
       if (k.q >= by * .5) {
-        Object.assign(p, { state: 'pipe', why: 'inlet', leg: 0, route: k.route || [(k.out % w + .5) * dx + this.x0, ((k.out / w | 0) + .5) * dx + this.y0] }); return;
+        Object.assign(p, { state: 'pipe', why: 'inlet', leg: 0, tunnel: false, join: k.join ?? Infinity, route: k.route || [(k.out % w + .5) * dx + this.x0, ((k.out / w | 0) + .5) * dx + this.y0] }); return;
       }
     }
+    const t = this.tunnels.find(t => t.q > 0 && t.into.includes(i));
+    if (t) { Object.assign(p, { state: 'pipe', why: 'tunnel', leg: 0, tunnel: true, join: 0, route: t.route }); return; }
     const n = Math.max(1, Math.ceil(Math.hypot(p.u, p.v) * dt / (dx * .3))); let u = 0, v = 0, hit = '';
     for (let a = 0; a < n; a++) {
       [u, v] = this.velocity(p.x, p.y); const [u2, v2] = this.velocity(p.x + u * dt / n / 2, p.y + v * dt / n / 2);
@@ -204,7 +229,7 @@ class Sim {
     if (p.still > 240) return this.finish(this.surf[i] === GARDEN || this.surf[i] === PIT ? 'soak' : this.nearHome(i) && this.d[i] > PLINTH ? 'home' : 'pond');
     const crest = this.crestNear(i), zi = this.z[i], a = 2 * w, sx = X > 1 && X < w - 2 ? (this.z[i + 2] - this.z[i - 2]) / (4 * dx) : 0, sy = Y > 1 && Y < h - 2 ? (this.z[i + a] - this.z[i - a]) / (4 * dx) : 0;
     p.slope = Math.hypot(sx, sy);
-    p.why = p.surf === DRAIN ? 'drain' : p.surf === GARDEN ? 'garden' : p.surf === PAVE ? 'pave' : p.surf === PIT ? 'pit'
+    p.why = p.surf === DRAIN ? 'drain' : p.surf === NATURAL ? 'natural' : p.surf === GARDEN ? 'garden' : p.surf === PAVE ? 'pave' : p.surf === PIT ? 'pit'
       : crest ? (p.speed < .12 ? 'held' : 'over') : hit === 'wall' || this.solidNear(i) ? 'wall'
       : p.depth < .003 ? 'film' : p.speed < .04 || (p.speed < .12 && p.depth > .08) ? 'pool' : p.speed > was * 1.02 ? 'fast' : p.speed < was * .98 ? 'slow' : 'run';
   }
@@ -224,7 +249,7 @@ class Sim {
     return made;
   }
   patch(x, y, r) { const { w, h, dx } = this, X0 = x / dx | 0, Y0 = y / dx | 0, a = [];
-    for (let Y = Math.max(1, Y0 - r); Y <= Math.min(h - 2, Y0 + r); Y++) for (let X = Math.max(1, X0 - r); X <= Math.min(w - 2, X0 + r); X++) { const i = Y * w + X; if (!this.solid[i] && this.surf[i] !== WATER && this.surf[i] !== DRAIN) a.push(i); } return a; }
+    for (let Y = Math.max(1, Y0 - r); Y <= Math.min(h - 2, Y0 + r); Y++) for (let X = Math.max(1, X0 - r); X <= Math.min(w - 2, X0 + r); X++) { const i = Y * w + X; if (!this.solid[i] && this.surf[i] !== WATER && !isDrain(this.surf[i])) a.push(i); } return a; }
   add(o) {
     const { x, y, ang = 0 } = o;
     if (o.type === 'bump') return this.crestLine(x, y, ang, o.len || 8, .10);
@@ -247,7 +272,7 @@ class Sim {
   homes() {
     const { w, h, bld, peak, solid } = this, m = new Map();
     for (let y = 1; y < h - 1; y++) for (let x = 1, i = y * w + 1; x < w - 1; x++, i++) if (bld[i]) {
-      let p = m.get(bld[i]) || 0; for (const j of [i - 1, i + 1, i - w, i + w]) if (!solid[j] && this.surf[j] !== DRAIN && peak[j] > p) p = peak[j]; m.set(bld[i], p);
+      let p = m.get(bld[i]) || 0; for (const j of [i - 1, i + 1, i - w, i + w]) if (!solid[j] && !isDrain(this.surf[j]) && peak[j] > p) p = peak[j]; m.set(bld[i], p);
     }
     return m;
   }
@@ -259,10 +284,12 @@ class Sim {
 
 /* Street inlets are not mapped, so place them where water would collect: the lowest road cell
  * in each block of the grid that is within reach of a drain. */
-function placeInlets({ w, h, dx, z, surf }, every = 45, reach = 260) {
+function placeInlets({ w, h, dx, z, surf, tunnels = [] }, every = 45, reach = 260) {
   /* Pipes run from each inlet to the nearest drain by the cheapest way under streets, then open ground, never under a building. */
   const N = w * h, near = new Int32Array(N).fill(-1), next = new Int32Array(N).fill(-1), cost = new Float32Array(N).fill(1e9), B = Math.round(every / dx), list = [], bins = [[]], last = reach / dx * 10 | 0;
-  for (let i = 0; i < N; i++) if (surf[i] === DRAIN) { near[i] = i; cost[i] = 0; bins[0].push(i); }
+  for (let i = 0; i < N; i++) if (isDrain(surf[i])) { near[i] = i; cost[i] = 0; bins[0].push(i); }
+  const under = new Map();                               // a covered drain can be reached from the ground above it, anywhere along its way
+  tunnels.forEach((t, id) => t.cells.forEach((i, at) => { if (!under.has(i) && !isDrain(surf[i])) { under.set(i, { t, id, at }); near[i] = i; cost[i] = 0; bins[0].push(i); } }));
   for (let c = 0; c <= last; c++) for (const i of bins[c] || []) {
     if (cost[i] < c) continue; const x = i % w, y = i / w | 0, ok = (a, b) => x + a >= 0 && y + b >= 0 && x + a < w && y + b < h && surf[i + a + b * w] !== BUILDING;
     for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { if (!(a || b) || !ok(a, b) || (a && b && !(ok(a, 0) && ok(0, b)))) continue;
@@ -271,23 +298,37 @@ function placeInlets({ w, h, dx, z, surf }, every = 45, reach = 260) {
   for (let Y = 1; Y < h - 1; Y += B) for (let X = 1; X < w - 1; X += B) {
     let b = -1; for (let y = Y; y < Math.min(h - 1, Y + B); y++) for (let x = X; x < Math.min(w - 1, X + B); x++) { const i = y * w + x; if (surf[i] === ROAD && (b < 0 || z[i] < z[b])) b = i; }
     if (b < 0 || near[b] < 0) continue; let o = near[b];
+    const u = under.get(o), centre = i => [(i % w + .5) * dx, ((i / w | 0) + .5) * dx];
+    if (u) {                                             // the water goes on through the covered drain to its open mouth
+      const { t, id, at } = u, bed = t.beds[0] + (t.beds[1] - t.beds[0]) * at / Math.max(1, t.cells.length - 1); if (!t.out.length || bed > z[b] - .3) continue;
+      const route = [], out = lowest(t.out, z); for (let i = b; i >= 0; i = next[i]) route.push(...centre(i)); const join = route.length;
+      for (const i of [...t.cells.slice(at + 1), out]) route.push(...centre(i)); list.push({ cell: b, out, clog: 0, pipe: .06, q: 0, route, join, tunnel: id }); continue;
+    }
     const D = Math.hypot(b % w - o % w, (b / w | 0) - (o / w | 0)) * dx;
     if (D > 6 && z[o] < z[b] - .3) { const route = []; for (let i = b; i >= 0; i = next[i]) route.push((i % w + .5) * dx, ((i / w | 0) + .5) * dx); list.push({ cell: b, out: o, clog: 0, pipe: .06, q: 0, route }); }
   }
   return list;
 }
-const api = { Sim, placeInlets, YARD, ROAD, GREEN, DRAIN, WATER, BUILDING, GARDEN, PIT, PAVE, PLINTH };
+const lowest = (cells, z) => cells.reduce((a, b) => z[b] < z[a] ? b : a);
+/* The part of the map inside a window [column, row, width, height], ready for new Sim(). An inlet or covered drain whose
+ * mouth is outside the window still works: its water leaves the area. */
+function cutWindow(M, inlets, [x, y, w, h]) {
+  const { n, dx } = M, cut = a => { const o = new a.constructor(w * h); for (let r = 0; r < h; r++) o.set(a.subarray((y + r) * n + x, (y + r) * n + x + w), r * w); return o; };
+  const at = i => { const X = i % n - x, Y = (i / n | 0) - y; return X > 0 && Y > 0 && X < w - 1 && Y < h - 1 ? Y * w + X : -1; }, all = a => a.map(at).filter(i => i >= 0);
+  const tunnels = (M.tunnels || []).map((t, id) => { const e = t.out.length ? lowest(t.out, M.z) : -1, out = all(t.out);
+    return { id, into: all(t.into), out, leaves: !out.length, bedOut: t.beds[1], width: t.width, height: t.height, length: t.length, q: 0, route: e < 0 ? t.line : [...t.line, (e % n + .5) * dx, ((e / n | 0) + .5) * dx] }; }).filter(t => t.into.length);
+  return { w, h, dx, z: cut(M.z), surf: cut(M.surf), bld: cut(M.bld), x0: x * dx, y0: y * dx, tunnels,
+    inlets: inlets.map(k => ({ ...k, cell: at(k.cell), out: at(k.out), q: 0 })).filter(k => k.cell >= 0 && (k.out >= 0 || k.tunnel !== undefined)) };
+}
+const api = { Sim, placeInlets, cutWindow, YARD, ROAD, GREEN, DRAIN, WATER, BUILDING, GARDEN, PIT, PAVE, NATURAL, PLINTH, isDrain };
 root.DropSim = api; if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : self);
 
 /* ---------- worker: owns the terrain, runs one storm, posts frames. All positions in messages are map metres. ---------- */
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) (() => {
-  const { Sim, placeInlets, GARDEN } = self.DropSim; let trail = [], M, all, s, W, cfg, timer = 0, speed = 20, paused = true, debt = 0, last = 0, lastSum = 0, finished = false, items = [];
-  const cut = (a, [x, y, w, h]) => { const o = new a.constructor(w * h); for (let r = 0; r < h; r++) o.set(a.subarray((y + r) * M.n + x, (y + r) * M.n + x + w), r * w); return o; };
+  const { Sim, placeInlets, cutWindow, GARDEN, PAVE } = self.DropSim; let trail = [], M, all, s, W, cfg, timer = 0, speed = 20, paused = true, debt = 0, last = 0, lastSum = 0, finished = false, items = [];
   function build(win) {
-    const [x, y, w, h] = win, L = i => { const X = i % M.n - x, Y = (i / M.n | 0) - y; return X > 0 && Y > 0 && X < w - 1 && Y < h - 1 ? Y * w + X : -1; };
-    const inlets = all.map(k => ({ id: k.id, cell: L(k.cell), out: L(k.out), clog: k.clog, pipe: k.pipe, route: k.route, q: 0 })).filter(k => k.cell >= 0 && k.out >= 0);
-    const o = new Sim({ w, h, dx: M.dx, z: cut(M.z, win), surf: cut(M.surf, win), bld: cut(M.bld, win), inlets, x0: x * M.dx, y0: y * M.dx }); o.rain = cfg.rain; W = win; return o;
+    const o = new Sim(cutWindow(M, all, win)); o.rain = cfg.rain; W = win; return o;
   }
   const apply = o => { const r = s.add({ ...o, x: o.x - W[0] * M.dx, y: o.y - W[1] * M.dx }); if (o.type === 'clean' || o.type === 'litter') for (const k of s.inlets) all[k.id].clog = k.clog; return r; };
   const land = () => { s.placeDrop(cfg.drop[0] - W[0] * M.dx, cfg.drop[1] - W[1] * M.dx); };
@@ -302,7 +343,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     s.roofs(); s.drop = p; p.x -= dx * M.dx; p.y -= dy * M.dx; postMessage({ type: 'window', win: W });
   }
   function result() {
-    const r = s.summary(); let held = 0; for (let i = 0; i < s.N; i++) if (s.surf[i] >= GARDEN) held += s.d[i] * M.dx * M.dx; r.caught = r.soaked + held; r.homes = s.homes(); return r;
+    const r = s.summary(); let held = 0; for (let i = 0; i < s.N; i++) if (s.surf[i] >= GARDEN && s.surf[i] <= PAVE) held += s.d[i] * M.dx * M.dx; r.caught = r.soaked + held; r.homes = s.homes(); return r;
   }
   function frame() {
     const { w, h, N } = s, d = Float32Array.from(s.d), u = new Int8Array(N), v = new Int8Array(N);
@@ -315,7 +356,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     while (!paused && debt > 0 && performance.now() - now < (quick ? 45 : 30)) {
       const stop = s.t < cfg.land ? cfg.land : s.t < cfg.end ? cfg.end : 1e9, dt = s.step(Math.min(s.timestep(), stop - s.t)); debt -= dt; if (s.drop) trail.push(s.drop.x + W[0] * M.dx, s.drop.y + W[1] * M.dx);
       if (!s.drop && !cfg.quiet && s.t >= cfg.land - 1e-6) { land(); debt = 0; break; }
-      if (cfg.free && s.drop && s.drop.state === 'flow') follow();
+      if (cfg.free && s.drop && s.drop.state !== 'done') follow();
       if (!finished && s.t >= cfg.end - 1e-6) { finished = true; postMessage({ type: 'result', result: result(), peak: Float32Array.from(s.peak) }); if (cfg.quiet) { paused = true; return; } }
       const over = s.drop && (s.drop.state === 'done' || s.drop.age > 2700); if (over && (finished || cfg.free)) { if (s.drop.state !== 'done') s.finish('time'); paused = true; frame(); postMessage({ type: 'done' }); return; }
     }
@@ -324,7 +365,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   }
   const go = () => { clearTimeout(timer); last = performance.now(); debt = 0; paused = false; tick(); };
   onmessage = ({ data: m }) => {
-    if (m.type === 'map') { M = m.map; all = placeInlets({ w: M.n, h: M.n, dx: M.dx, z: M.z, surf: M.surf }); all.forEach((k, i) => k.id = i); postMessage({ type: 'inlets', cells: all.map(k => k.cell) }); }
+    if (m.type === 'map') { M = m.map; all = placeInlets({ w: M.n, h: M.n, dx: M.dx, z: M.z, surf: M.surf, tunnels: M.tunnels }); all.forEach((k, i) => k.id = i); postMessage({ type: 'inlets', cells: all.map(k => k.cell) }); }
     if (m.type === 'start') { clearTimeout(timer); cfg = m; items = m.items.slice(); finished = false; trail = []; for (const k of all) k.clog = m.clog; s = build(m.win); items.forEach(apply); go(); }
     if (m.type === 'add') { items.push(m.item); if (s) apply(m.item); }
     if (m.type === 'speed') speed = m.speed;

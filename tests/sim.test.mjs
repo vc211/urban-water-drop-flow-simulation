@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict'; import S from '../web/sim.js';
-const { Sim, ROAD, YARD, BUILDING, DRAIN, GARDEN } = S;
+const { Sim, ROAD, YARD, BUILDING, DRAIN, NATURAL, GARDEN } = S;
 const plane = (w, h, sx, o = {}) => { const z = new Float32Array(w * h); for (let i = 0; i < w * h; i++) z[i] = 10 - sx * 3 * (i % w); return new Sim({ w, h, dx: 3, z, surf: new Uint8Array(w * h).fill(ROAD), open: 'ends', ...o }); };
 const dryUp = s => { s.store.fill(0); return s; };
 const near = (a, b, tol, m) => assert.ok(Math.abs(a - b) <= tol * Math.abs(b), `${m}: got ${a}, expected ${b}`);
@@ -52,6 +52,28 @@ test('a drop never enters a building or an object', () => {
 test('litter on the inlet leaves more water on the street', () => {
   const run = litter => { const w = 40, s = plane(w, 9, .005), z = s.z; for (let y = 0; y < 9; y++) { s.setSurface(y * w + 38, DRAIN); z[y * w + 38] -= 1.5; } s.inlets = [{ cell: 4 * w + 20, out: 4 * w + 38, clog: 0, pipe: .06, q: 0 }]; if (litter) s.add({ type: 'litter', x: 61, y: 13 }); s.rain = 80; s.run(900); return s.vol.piped; };
   assert.ok(run(true) < .2 * run(false));
+});
+test('a natural drain is slower than a storm water drain and soaks up more', () => {
+  const run = type => { const s = plane(60, 5, .01); for (let i = 0; i < s.N; i++) s.setSurface(i, type); s.rain = 60; s.run(1200); assert.ok(Math.abs(s.balance()) < 1e-6 * s.vol.rain, 'volume balance'); return { v: s.cellVelocity(2 * 60 + 45)[0], soaked: s.vol.soaked }; };
+  const natural = run(NATURAL), storm = run(DRAIN); assert.ok(natural.v > 0 && natural.v < .8 * storm.v, `speed ${natural.v} and ${storm.v}`); assert.ok(natural.soaked > 2 * storm.soaked, `soaked ${natural.soaked} and ${storm.soaked}`);
+});
+test('the drop knows which kind of drain it is in, and gardens stay out of both', () => {
+  for (const [type, why] of [[NATURAL, 'natural'], [DRAIN, 'drain']]) { const s = plane(60, 5, .01); for (let i = 0; i < s.N; i++) s.setSurface(i, type); s.rain = 100; s.run(300); s.placeDrop(60, 7.5); s.run(5); assert.equal(s.drop.why, why); assert.equal(s.add({ type: 'garden', x: 90, y: 7.5 }), false); }
+});
+/* Two basins with a bank between them and a tunnel below it. */
+const basins = (o = {}) => { const w = 40, h = 5, z = new Float32Array(200), drain = new Uint8Array(200).fill(DRAIN); for (let i = 0; i < 200; i++) z[i] = i % w < 15 ? 1 : i % w < 25 ? 9 : 0;
+  const t = { id: 0, into: [2 * w + 14], out: [2 * w + 25], leaves: false, bedOut: 0, width: 3.6, height: 1.8, length: 33, q: 0, route: [43.5, 7.5, 76.5, 7.5], ...o }; return dryUp(new Sim({ w, h, dx: 3, z, surf: drain, tunnels: [t], open: false })); };
+test('a covered drain conserves water, stays within its capacity and stops when the levels meet', () => {
+  const s = basins(); for (let i = 0; i < 200; i++) if (i % 40 < 15) s.d[i] = 2; const total = () => s.d.reduce((a, b) => a + b, 0) * 9, start = total(); let top = 0;
+  while (s.t < 3000) { s.step(); top = Math.max(top, s.tunnels[0].q); } near(total(), start, 1e-9, 'water'); assert.ok(top > .5 && top <= 3.6 * 1.8 * Math.sqrt(2 * 9.81 * 3 / 1.5), `flow ${top}`);
+  const f = basins(); for (let i = 0; i < 200; i++) f.d[i] = i % 40 < 15 ? 1 : i % 40 < 25 ? 0 : 2; f.run(60); assert.equal(f.tunnels[0].q, 0); near(f.d[2 * 40 + 14], 1, 1e-6, 'level');
+});
+test('water leaves the area when the far mouth is outside the window', () => {
+  const s = basins({ out: [], leaves: true }); for (let i = 0; i < 200; i++) if (i % 40 < 15) s.d[i] = 1; s.run(300); assert.ok(s.vol.edge > 10); near(s.vol.edge + s.d.reduce((a, b) => a + b, 0) * 9, 75 * 9, 1e-9, 'water');
+});
+test('a drop goes through a covered drain and comes out at the far mouth', () => {
+  const s = basins(); for (let i = 0; i < 200; i++) if (i % 40 < 15) s.d[i] = 1; s.run(20); s.placeDrop(40, 7.5); let inside = false; while (s.t < 400 && !(inside && s.drop.state === 'flow')) { s.step(); if (s.drop.tunnel) { inside = true; assert.equal(s.drop.state, 'pipe'); } }
+  assert.ok(inside); assert.ok(s.drop.x > 75, `x ${s.drop.x}`); assert.equal(s.drop.tunnel, false);
 });
 test('a rain garden catches the drop and the water', () => {
   const s = dryUp(plane(60, 5, .01)); for (const y of [4, 11]) s.add({ type: 'garden', x: 100, y }); s.rain = 30; s.run(300); s.placeDrop(40, 7.5); s.run(1500);

@@ -8,7 +8,7 @@ Writes web/data/terrain.json and web/data/scene.json. Pass --cache DIR to keep d
 """
 import argparse, base64, heapq, json, os, pathlib
 from concurrent.futures import ThreadPoolExecutor
-import numpy as np, rasterio, shapely
+import numpy as np, rasterio, shapely, shapely.ops
 import pyarrow.compute as pc, pyarrow.dataset as ds, pyarrow.fs as pafs, pyarrow.parquet as pq
 from pyproj import Transformer
 from rasterio.features import rasterize, shapes
@@ -23,10 +23,16 @@ OVERTURE = "overturemaps-us-west-2/release/2026-12-16.0"
 DX = 3.0            # simulation grid, m
 P5_LIMIT = 2.0      # P5 further than this from the bare-earth DTM is roof or canopy, not street
 KERB, DRAIN_DEPTH, POND = 0.15, 1.8, 0.08
+TUNNEL_W, TUNNEL_H = 3.6, 1.8                # inside size of every covered drain, m: assumed, the map does not give one
 WIDTH = dict(motorway=16, trunk=16, primary=14, secondary=11, tertiary=9, residential=6,
              unclassified=6, living_street=5, service=4.5, unknown=4.5, pedestrian=4)
+AIR_WIDTH = dict(runway=61, taxiway=18)     # m, where the map gives no width. HAL runway: 200 ft (OurAirports); change it for another place
+RUNWAY_CLEAR = 20   # m, no building this close to the edge of a runway
 # surface classes shared with web/sim.js
 YARD, ROAD, GREEN, DRAIN, WATER, BUILDING = range(6)
+NATURAL = 9         # 6 to 8 are the garden, pit and paving that players add
+# Overture water classes: which channels are natural, and which are storm water drains
+STREAMS, STORM_DRAINS = {"stream", "river"}, {"drain", "canal", "ditch"}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--lon", type=float, default=77.65458)
@@ -59,14 +65,14 @@ xs, ys = to_ll.transform([X0, X0 + A.size, X0, X0 + A.size], [Y1, Y1, Y1 - A.siz
 bbox = min(xs), min(ys), max(xs), max(ys)
 
 def overture(path):
-    f = pathlib.Path(A.cache) / (path.split("=")[-1] + f"_{A.lon}_{A.lat}.parquet") if A.cache else None
+    f = pathlib.Path(A.cache) / (path.split("=")[-1] + f"_{A.lon}_{A.lat}_v2.parquet") if A.cache else None
     if f and f.exists(): t = pq.read_table(f)
     else:
         s3 = pafs.S3FileSystem(anonymous=True, region="us-west-2", proxy_options=os.environ.get("HTTPS_PROXY"))
         d = ds.dataset(f"{OVERTURE}/{path}/", filesystem=s3, format="parquet")
         b = lambda k: pc.field("bbox", k)
         q = (b("xmin") < bbox[2]) & (b("xmax") > bbox[0]) & (b("ymin") < bbox[3]) & (b("ymax") > bbox[1])
-        want = ["geometry", "subtype", "class", "names", "height", "num_floors", "road_flags"]
+        want = ["geometry", "subtype", "class", "names", "height", "num_floors", "road_flags"] + ["source_tags"] * path.endswith(("type=water", "type=infrastructure"))
         t = d.to_table(columns=[c for c in want if c in d.schema.names], filter=q)
         if f: f.parent.mkdir(parents=True, exist_ok=True); pq.write_table(t, f)
     rows = t.to_pylist()
@@ -74,9 +80,9 @@ def overture(path):
     g = shapely.transform(g, lambda a: np.column_stack(to_xy.transform(a[:, 0], a[:, 1])))
     return list(zip(rows, g))
 
-with ThreadPoolExecutor(5) as ex:
-    roads, blds, water, land, areas_named = ex.map(overture, ["theme=transportation/type=segment", "theme=buildings/type=building",
-                                                 "theme=base/type=water", "theme=base/type=land_use", "theme=divisions/type=division"])
+with ThreadPoolExecutor(6) as ex:
+    roads, blds, water, land, areas_named, infra = ex.map(overture, ["theme=transportation/type=segment", "theme=buildings/type=building",
+                                                 "theme=base/type=water", "theme=base/type=land_use", "theme=divisions/type=division", "theme=base/type=infrastructure"])
 print("overture:", len(roads), "segments", len(blds), "buildings", len(water), "water", len(land), "land use")
 
 # ---------- ground surface from the 5th percentile ----------
@@ -127,7 +133,15 @@ green = burn([g for r, g in land if (r["class"] in GREENS or r["subtype"] in {"p
               and g.area < 4e5]) > 0
 drain_raw = burn([g.buffer(1.8) for g in lines], True) > 0
 B = [(r, g) for r, g in blds if "Polygon" in g.geom_type and g.area > 20 and box.contains(g.centroid)]
-bid = burn([(g, i + 1) for i, (r, g) in enumerate(B)], False, "uint16")
+def width(r):
+    try: return float((dict(r["source_tags"] or []).get("width") or "").replace("m", ""))
+    except ValueError: return AIR_WIDTH[r["class"]]
+# Leave out outlines mostly on a runway or taxiway (false detections) or within RUNWAY_CLEAR of a runway. Each keeps its number, because levels refer to buildings by number.
+def strip(*kinds): return shapely.union_all([g.buffer(width(r) / 2, cap_style="flat") for r, g in infra if r["subtype"] == "airport" and r["class"] in kinds and "Line" in g.geom_type])
+strips, runway = strip("runway", "taxiway"), strip("runway")
+false = {i for i, (r, g) in enumerate(B) if g.intersection(strips).area > .5 * g.area or g.distance(runway) < RUNWAY_CLEAR}
+print("buildings left out on the airfield:", sorted(false))
+bid = burn([(g, i + 1) for i, (r, g) in enumerate(B) if i not in false], False, "uint16")
 bid[road | drain_raw | lake] = 0
 
 # ---------- drain bed: connect the network and make it run downhill ----------
@@ -168,6 +182,43 @@ for i, j in reversed(order):                               # upstream to downstr
 print("drain cells", int(drain.sum()), "linked by inference", added, "carved beyond design depth (m, p95)",
       round(float(np.percentile((z - bed)[drain] - DRAIN_DEPTH, 95)), 2))
 
+# ---------- covered drains: normal ground on top, water carried below from mouth to mouth ----------
+def is_tunnel(r): return dict(r["source_tags"] or []).get("tunnel", "no") != "no"
+def longest(g): return max(shapely.get_parts(g), key=lambda q: q.length)
+hidden = [(r, longest(g.intersection(box))) for r, g in water if g in lines and is_tunnel(r) and r["class"] in STREAMS | STORM_DRAINS]
+in_open = burn([g.buffer(1.8) for r, g in water if g in lines and not is_tunnel(r)], True) > 0          # an open drain that crosses stays open
+covered = drain & (burn([g.buffer(1.8) for _, g in hidden], True) > 0) & ~in_open
+full, drain = drain, drain & ~covered; wet = drain | lake
+
+def cell_of(p): return min(N - 1, max(0, int((Y1 - p[1]) // DX))), min(N - 1, max(0, int((p[0] - X0) // DX)))
+def around(p, mask, reach=6):                              # cells of the mask within reach of a point
+    i, j = np.where(mask); d = np.hypot(cx[j] - p[0], cy[i] - p[1]); return [(int(a), int(b)) for a, b in zip(i[d <= reach], j[d <= reach])]
+def bed_at(p): return min((bed[c] for c in around(p, full)), default=float(bed[cell_of(p)]))
+def downhill(g): return g if bed_at(g.coords[0]) >= bed_at(g.coords[-1]) else g.reverse()
+hidden = [(r, downhill(g)) for r, g in hidden]
+def follow(g, seen=()):                                    # a tunnel that ends inside another one carries on to that one's mouth
+    end = shapely.Point(g.coords[-1])
+    if around(g.coords[-1], drain): return list(g.coords)
+    for _, o in hidden:
+        if o is not g and o not in seen and o.distance(end) < 8 and o.length - o.project(end) > 8:
+            return list(g.coords) + follow(shapely.ops.substring(o, o.project(end), o.length), (*seen, o))
+    return list(g.coords)
+tunnels = []
+for r, g in hidden:
+    path = shapely.LineString(follow(g)); start, end = path.coords[0], path.coords[-1]
+    cells = list(dict.fromkeys(cell_of(path.interpolate(s).coords[0]) for s in np.arange(0, path.length + .5, 1)))
+    tunnels.append(dict(name=(r["names"] or {}).get("primary") or "", own=round(g.length), path=path, cells=cells,
+                        into=around(start, drain), out=around(end, drain), beds=[bed_at(start), bed_at(end)]))
+print("covered drain cells", int(covered.sum()), "in", len(tunnels), "tunnels")
+
+# ---------- natural drain or storm water drain ----------
+def tagged(classes): return burn([g.buffer(1.8) for r, g in water if r["class"] in classes and g.intersects(box)], True) > 0
+storm = tagged(STORM_DRAINS); stream = tagged(STREAMS) & ~storm             # where both are mapped, storm water wins
+natural = np.zeros((N, N), bool)
+if stream.any():                                           # a cell with no tag takes the type of the nearest tagged channel
+    i = nd.distance_transform_edt(~(storm | stream), return_distances=False, return_indices=True); natural = drain & stream[tuple(i)]
+print("natural drain cells", int(natural.sum()), "of", int(drain.sum()))
+
 # ---------- combine; remove false pits ----------
 zz = z.copy(); zz[road] -= KERB
 lakes, k = nd.label(lake)
@@ -175,7 +226,7 @@ for q in range(1, k + 1): zz[lakes == q] = np.percentile(z[lakes == q], 20) - 0.
 zz[drain] = np.minimum(zz, bed)[drain]
 free = bid == 0
 lab, _ = nd.label(free)                                    # courtyards with no way out belong to the building around them
-keep = np.unique(lab[free & (road | drain | edge)]); shut = free & ~np.isin(lab, keep)
+keep = np.unique(lab[free & (road | full | edge)]); shut = free & ~np.isin(lab, keep)
 fill = np.full((N, N), np.inf); h = []
 for i, j in zip(*np.where((edge | wet) & free & ~shut)): fill[i, j] = zz[i, j]; h.append((zz[i, j], i, j))
 heapq.heapify(h)
@@ -187,12 +238,12 @@ while h:
         if 0 <= u < N and 0 <= v < N and free[u, v] and not shut[u, v]:
             f = max(zz[u, v], e + 0.0005 * DX)
             if f < fill[u, v]: fill[u, v] = f; heapq.heappush(h, (f, u, v))
-pit = np.where(free & ~shut & ~wet, fill - zz, 0)
+pit = np.where(free & ~shut & ~wet & np.isfinite(fill), fill - zz, 0)
 print("pits deeper than", POND, "m on", round(100 * float((pit > POND).mean()), 1), "% of cells; filled to", POND)
 zz = np.where(pit > POND, fill - POND, zz)
 
 surf = np.full((N, N), YARD, "uint8")
-surf[green] = GREEN; surf[road] = ROAD; surf[lake] = WATER; surf[drain] = DRAIN; surf[(bid > 0) | shut] = BUILDING
+surf[green] = GREEN; surf[road] = ROAD; surf[lake] = WATER; surf[drain] = DRAIN; surf[natural] = NATURAL; surf[(bid > 0) | shut] = BUILDING
 
 # ---------- write ----------
 base = float(np.floor(zz.min()))
@@ -202,7 +253,21 @@ def rle(a):
     return [b64(a[i]), b64(n.astype("<u4"))]
 out = pathlib.Path(A.out); out.mkdir(parents=True, exist_ok=True)
 lon, lat = to_ll.transform(X0 + A.size / 2, Y1 - A.size / 2)
-json.dump(dict(name=A.name, n=N, dx=DX, base=base, centre=[round(lon, 5), round(lat, 5)], cell=cell, x0=X0, y1=Y1, stats=stats, names=names,
+# runways, taxiways and aprons are only drawn: the water treats them as the ground they lie on
+airfield = []                                              # [kind, width, x, y, x, y ...]
+for kind in ("apron", "taxiway", "runway"):                # in drawing order
+    for r, g in infra:
+        if r["subtype"] != "airport" or r["class"] != kind or not g.intersects(box.buffer(50)): continue
+        for q in shapely.get_parts(g.intersection(box.buffer(50))):
+            if q.geom_type not in ("LineString", "Polygon"): continue
+            a = np.array(q.exterior.coords if q.geom_type == "Polygon" else q.coords)
+            airfield.append([kind, 0 if q.geom_type == "Polygon" else width(r)] + np.round(np.column_stack([a[:, 0] - X0, Y1 - a[:, 1]]), 1).ravel().tolist())
+            print(kind, r["names"] and r["names"].get("primary"), "width", airfield[-1][1], dict(r["source_tags"] or []))
+flat = lambda cs: [i * N + j for i, j in cs]
+tunnels = [dict(name=t["name"], width=TUNNEL_W, height=TUNNEL_H, own=t["own"], length=round(t["path"].length), beds=[round(float(b) - base, 2) for b in t["beds"]],
+                line=np.round([[x - X0, Y1 - y] for x, y in t["path"].coords], 1).ravel().tolist(),
+                cells=flat(t["cells"]), into=flat(t["into"]), out=flat(t["out"])) for t in tunnels]
+json.dump(dict(name=A.name, n=N, dx=DX, base=base, centre=[round(lon, 5), round(lat, 5)], cell=cell, x0=X0, y1=Y1, stats=stats, names=names, tunnels=tunnels, airfield=airfield,
                z=b64(np.round((zz - base) * 200).astype("<u2")), surf=rle(surf), road=rle(name), bld=rle(bid.astype("<u2"))),
           open(out / "terrain.json", "w"))
 def ring(g):
@@ -230,8 +295,8 @@ def solid_parts(g):
     split(g.difference(shapely.union_all(near)) if near else g)
     return sorted(out, key=lambda q: -q.area)
 drawn, extra = [], []
-for r, g in B:
-    ps, t = solid_parts(g), round(tall(r, g), 1)
+for i, (r, g) in enumerate(B):
+    ps, t = [] if i in false else solid_parts(g), round(tall(r, g), 1)
     drawn.append([t] + ring(ps[0]) if ps else [t]); extra += [[t] + ring(q) for q in ps[1:]]
 
 # ---------- names for the map ----------
@@ -263,4 +328,4 @@ json.dump(dict(labels=labels, buildings=drawn + extra,
                       for r, g, w in carriage if g.geom_type == "LineString"]),
           open(out / "scene.json", "w"), separators=(",", ":"))
 print("grid", N, "relief", round(float(zz.max() - zz.min()), 1), "m; surface shares",
-      {n: round(float((surf == i).mean()), 3) for i, n in enumerate("yard road green drain water building".split())})
+      {n: round(float((surf == i).mean()), 3) for i, n in [*enumerate("yard road green storm_drain water building".split()), (NATURAL, "natural_drain")]})
