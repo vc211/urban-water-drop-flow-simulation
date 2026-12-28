@@ -3,8 +3,20 @@
 A 3D browser game. Follow one drop of rain through a real 2 km square of Bengaluru (Challaghatta valley, above Bellandur Lake), change what is in its way, and compare your storm with the same storm and no action.
 
 ## Run it
-    cd web && python3 -m http.server 8000      # then open http://localhost:8000
-No build step. It must be served over http, not opened as a file.
+You need Git, Python 3 and a modern browser. There is nothing to install or build.
+
+1. Clone the repository:
+
+       git clone https://github.com/vc211/urban-water-drop-flow-simulation.git
+       cd urban-water-drop-flow-simulation
+
+2. Start a local server:
+
+       python3 -m http.server 8000 --directory web
+
+3. Open http://localhost:8000 in your browser.
+
+Press `Ctrl+C` in the terminal to stop. Opening `index.html` directly as a file will not work.
 
 ## Files
 - `web/sim.js`: physics only, also the worker. `web/levels.js`: levels and scoring. `web/game.js`: 3D scene and game flow.
