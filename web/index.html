@@ -38,7 +38,7 @@ a{color:var(--water)}[hidden]{display:none!important}
 #key b{display:block;font-size:15px;color:var(--ink)}#key i{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center}#key svg{width:19px;height:19px}
 #names{position:fixed;inset:0;overflow:hidden;pointer-events:none}#names span{position:absolute;left:0;top:0;white-space:nowrap;font-weight:600;font-size:14px;line-height:1.2;color:#0c3b3a;background:#f6fffae0;border-radius:7px;padding:3px 8px;transition:opacity .2s;opacity:0}
 #names .water{background:#0b5c86;color:#fff;font-size:16px}#names .place{background:#0c3b3a;color:#f3fbf6}#names .street{font-size:13px;font-weight:400;color:#fff;background:#5d5a60d9;padding:1px 6px}#names .road{background:#5d5a60;color:#fff;font-size:13px}
-#cam #nm{font-size:16px}#cam [aria-pressed=true]{background:var(--ink)}
+#cam #nm{font-size:16px}#cam svg{width:22px;height:22px;display:block;margin:auto}#cam [aria-pressed=true]{background:var(--ink)}
 #over{position:fixed;inset:0;background:#062422b8;display:grid;place-items:center;padding:12px;overflow:auto}
 #over>div{margin:auto;background:var(--deep);border-radius:20px;padding:clamp(16px,3vw,30px);width:min(860px,100%)}#over h2{font-size:clamp(30px,5vw,44px)}
 #over h3{font-size:21px;margin:0 0 8px}.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:26px;margin:18px 0}
@@ -69,7 +69,7 @@ a{color:var(--water)}[hidden]{display:none!important}
  <footer><button id="aboutBtn">How real is this?</button><span class="small">Terrain: GEM-15, Google (CC BY 4.0, adapted). Map: Overture Maps, © OpenStreetMap contributors.</span></footer>
 </div></main>
 
-<section id="brief" class="panel" hidden><h2 id="bTitle"></h2><p class="brief" id="bText"></p><p class="goal" id="bGoal"></p><p class="small" id="bHint"></p>
+<section id="brief" class="panel" hidden><h2 id="bTitle"></h2><p class="brief" id="bText"></p><p class="brief small" id="bSrc" hidden></p><p class="goal" id="bGoal"></p><p class="small" id="bHint"></p>
  <div class="row"><button id="back">Back</button><button id="gather" aria-pressed="false" disabled>Show last storm</button></div></section>
 
 <section id="plan" class="panel" hidden><div class="row" id="tools" role="group" aria-label="Tools"></div><div id="say" role="status"></div>
@@ -79,7 +79,7 @@ a{color:var(--water)}[hidden]{display:none!important}
  <dl><dt>Water depth</dt><dd id="hDepth"></dd><dt>Slope</dt><dd id="hSlope"></dd><dt>Travelled</dt><dd id="hDist"></dd><dt>On</dt><dd id="hSurf"></dd><dt>Storm time</dt><dd id="hTime"></dd></dl></section>
 <div id="why" class="panel" role="status" hidden></div>
 <div id="ctl" class="panel" hidden><button id="pause">Pause</button><button id="spd">Speed 20×</button><button id="follow" aria-pressed="true">Follow drop</button><button id="addBtn" hidden aria-pressed="false">Add obstacle</button><button id="quit">Stop</button></div>
-<div id="cam" hidden><button id="zi" aria-label="Zoom in">+</button><button id="zo" aria-label="Zoom out">−</button><button id="rl" aria-label="Turn left">↺</button><button id="rr" aria-label="Turn right">↻</button><button id="nm" aria-label="Show place names" aria-pressed="true">Aa</button><button id="ky" aria-label="Show map key" title="What the icons mean" aria-pressed="true">?</button></div>
+<div id="cam" hidden><button id="zi" aria-label="Zoom in">+</button><button id="zo" aria-label="Zoom out">−</button><button id="rl" aria-label="Turn left">↺</button><button id="rr" aria-label="Turn right">↻</button><button id="nm" aria-label="Show place names" aria-pressed="true">Aa</button><button id="ky" aria-label="Show map key" title="What the icons mean" aria-pressed="true">?</button><button id="lc" aria-label="Show old lake and official drains" title="Old lake and official drains" aria-pressed="false" hidden></button></div>
 <section id="key" class="panel" aria-label="Map key" hidden><h2>What the icons mean</h2><ul id="keyRows"></ul></section>
 
 <div id="over" hidden role="dialog" aria-modal="true" aria-labelledby="oTitle"><div id="results" hidden>
@@ -91,6 +91,7 @@ a{color:var(--water)}[hidden]{display:none!important}
   <p><b>Real.</b> The ground comes from the 5th-percentile band of GEM-15, Google’s 15 m elevation data. That band is the low end of heights inside each 15 m square, so it sees streets between buildings. <span id="aStats"></span> Streets, buildings and drains come from Overture Maps.</p>
   <p><b>Physics.</b> Water follows the shallow-water equations with gravity, road friction, rainfall and soaking, on a 3 m grid. Your drop is a parcel carried by that flow, because a single drop alone would only wet the road. The simulation does not model eddies or splashes.</p>
   <p><b>Added detail, not surveyed.</b> Kerbs, drain depth, street inlets, pipe routes (laid under streets and open ground), litter, trees and unmapped building heights use typical values. Speed breakers are 10 cm high. Heights are drawn 2.5 times taller than life, and water depth more, so you can see them. Buildings near the drop are cut low so they do not hide its street.</p>
+  <div id="aLocal" hidden></div>
   <p><b>Not a flood forecast.</b> Elevation data like this is often off by a metre or two, and underground pipes are not mapped. Do not use it to judge the risk to a real home.</p>
   <div class="row"><button class="go" id="aClose">Close</button></div></div></div>
 <script src="three.min.js"></script><script src="levels.js"></script><script src="game.js"></script>

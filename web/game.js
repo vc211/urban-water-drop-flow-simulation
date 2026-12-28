@@ -8,7 +8,7 @@ const store = { get() { try { return JSON.parse(localStorage.getItem('drop-journ
 const ICON = { clean: 'M5 21h14M8 21l1-9h6l1 9M12 12V3M9 3h6', litter: 'M6 8h12l-1 13H7zM9 8V5h6v3', garden: 'M12 21v-9M12 12c0-5 3-8 8-8 0 5-3 8-8 8M12 15c0-4-3-6-7-6 0 4 3 6 7 6', pit: 'M4 7c0-4 16-4 16 0s-16 4-16 0v10c0 4 16 4 16 0V7', pave: 'M3 3h8v8H3zM13 13h8v8h-8zM13 3h8v8h-8zM3 13h8v8H3z', wall: 'M3 6h18v12H3zM3 12h18M9 6v6M15 12v6', bump: 'M2 17c4 0 5-7 10-7s6 7 10 7z', object: 'M3 19l4-8 5-3 6 4 3 7z', drop: 'M12 3c4 6 6 8 6 11a6 6 0 0 1-12 0c0-3 2-5 6-11z' };
 const TOOL = { drop: ['Drop', 'Tap where the drop should land.'], clean: ['Clear inlet', 'Tap a pink, litter-choked inlet to clear it.'], litter: ['Litter', 'Tap an inlet to choke it with litter.'], bump: ['Speed breaker', 'Tap a street. It is laid across, 10 cm high.'],
   object: ['Rubble', 'Tap to drop a rubble pile. Water has to go around it.'], wall: ['Wall', 'Tap beside a building. The wall lines up with that side.'], garden: ['Rain garden', 'Tap open ground or a street edge. Soaks slowly, holds a lot.'], pit: ['Recharge pit', 'Tap to dig a pit that sends water underground.'], pave: ['Soaking paving', 'Tap a street to lay paving that lets water through.'] };
-ICON.inlet = 'M4 5h16v14H4zM8 5v14M12 5v14M16 5v14'; ICON.home = 'M3 12l9-8 9 8M6 10v10h12V10M10 20v-6h4v6';
+ICON.inlet = 'M4 5h16v14H4zM8 5v14M12 5v14M16 5v14'; ICON.home = 'M3 12l9-8 9 8M6 10v10h12V10M10 20v-6h4v6'; ICON.lake = 'M3 9c3-3 6 3 9 0s6 3 9 0M3 15c3-3 6 3 9 0s6 3 9 0'; ICON.survey = 'M8 3c0 6 6 6 6 12v6M4 3c0 6 6 6 6 12v6'; ICON.line = 'M7 3l2 4M11 10l2 4M15 17l2 4';
 /* What each icon on the map means. Same icons as the toolbar: [name, meaning, badge colour, icon colour]. */
 const KEY = {
   drop: ['Your drop', 'Where it lands, then where it is now', '#25b9f0', '#06263a'],
@@ -22,6 +22,9 @@ const KEY = {
   garden: ['Rain garden', 'Holds water and soaks it in slowly', '#7fdc86', '#0b3312'],
   pit: ['Recharge pit', 'Sends water underground quickly', '#b9a5ff', '#1e1147'],
   pave: ['Soaking paving', 'Lets some water through the street', '#f2b880', '#3a1d05'],
+  lake: ['Old lake', 'Challaghatta Tank, from official records', '#8fdcf2', '#06263a'],
+  survey: ['Official drain, surveyed', 'A guide only. It may differ from the ground', '#ffd23f', '#33270a'],
+  line: ['Official drain, not surveyed', 'The strip beside a mapped line. A guide only', '#5a4300', '#ffd23f'],
 };
 const svg = t => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${ICON[t]}"/></svg>`;
 const GUESS = { drain: 'Into a drain', leave: 'Out of the area', pond: 'Stuck in a puddle', soak: 'Into the soil', home: 'At a doorstep' };
@@ -50,7 +53,7 @@ const size = () => { const w = innerWidth, h = innerHeight; renderer.setPixelRat
 addEventListener('resize', size); size();
 const lam = o => new THREE.MeshLambertMaterial(o), mesh = (g, m) => { const o = new THREE.Mesh(g, m); scene.add(o); return o; };
 
-let ground, near, water, rain, tracers, dropObj, ring, trail, decor = new THREE.Group(), marks = new THREE.Group(), texture; scene.add(decor);
+let ground, near, water, rain, tracers, dropObj, ring, trail, decor = new THREE.Group(), marks = new THREE.Group(), texture, sheet, localTexture; scene.add(decor);
 const topScene = new THREE.Scene(); topScene.add(new THREE.HemisphereLight('#ffffff', '#8fb9c4', 1), marks); renderer.autoClear = false;      // drawn over the buildings, so lanes never hide the drop
 function paint() {
   const S = Math.min(2664, renderer.capabilities.maxTextureSize), c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d'), n = map.n, k = S / n, m = k / map.dx;
@@ -61,7 +64,33 @@ function paint() {
   lines(w => w + 2.4, '#cbb49a'); lines(w => w, '#5d5a60'); g.lineCap = 'butt'; lines(() => .35, '#e9e2cf', r => r[0] >= 9, [4 * m, 5 * m]);
   // drains are drawn last, so that roads do not hide them
   const e = document.createElement('canvas'); e.width = e.height = n; const eg = e.getContext('2d'), ei = eg.createImageData(n, n); for (let i = 0; i < n * n; i++) if (map.surf[i] === 3) ei.data.set([70, 78, 74, 255], i * 4); eg.putImageData(ei, 0, 0); g.imageSmoothingEnabled = false; g.drawImage(e, 0, 0, S, S);
-  texture = new THREE.CanvasTexture(c); texture.encoding = THREE.sRGBEncoding; texture.anisotropy = 8; texture.flipY = false;
+  sheet = c; texture = asTexture(c);
+}
+const asTexture = c => { const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = 8; t.flipY = false; return t; };
+
+/* ---------- local records: the old lake, wards and official drains. Information only; the water does not use them ---------- */
+let local = null, official = null, localOn = !!store.get().local;
+function paintLocal() {                         // the same ground picture, with the records drawn on top
+  const c = document.createElement('canvas'); c.width = c.height = sheet.width; const g = c.getContext('2d'), m = sheet.width / (map.n * map.dx); g.drawImage(sheet, 0, 0); g.lineJoin = 'round';
+  const draw = (rings, fill, edge, width, dash = []) => { g.beginPath(); for (const r of rings) { for (let i = 0; i < r.length; i += 2) g[i ? 'lineTo' : 'moveTo'](r[i] * m, r[i + 1] * m); g.closePath(); } g.fillStyle = fill; g.fill('evenodd'); g.strokeStyle = edge; g.lineWidth = width * m; g.setLineDash(dash.map(v => v * m)); g.stroke(); };
+  draw(local.lake.rings, '#8fdcf255', '#d5f6ff', 3, [14, 9]);
+  if (official) { draw(official.unsurveyed, '#ffd23f30', '#ffd23f', 1.2, [6, 5]); draw(official.surveyed, '#ffd23fb0', '#fff1b8', 1.6); }
+  return asTexture(c);
+}
+const groundPicture = () => localOn && local ? localTexture ||= paintLocal() : texture;
+function setLocal() { $('lc').hidden = !local; $('lc').setAttribute('aria-pressed', localOn); for (const o of [ground, near]) if (o) o.material.map = groundPicture(); }
+const within = (rings, x, y) => { let on = false; for (const r of rings) for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) if ((r[i + 1] > y) !== (r[j + 1] > y) && x < (r[j] - r[i]) * (y - r[i + 1]) / (r[j + 1] - r[i + 1]) + r[i]) on = !on; return on; };
+const wardAt = (x, y) => local?.wards.find(w => within(w.rings, x, y));
+function aboutLocal() {
+  const w = local.groundwater, link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`, credit = o => `${esc(o.what)}: ${link(o.url, o.source)} (${esc(o.licence)}).`;
+  $('aLocal').innerHTML = `<p><b>Local records.</b> The game can show the outline of ${esc(local.lake.name)}, a ${local.lake.area_ha} hectare lake in official records. Much of it is a golf course today. ${official ? 'It can also show the official drain map. That map is a guide only: some of its drains cross the airport runway, and many differ from the drains in this game. Do not use it to decide anything about a plot.' : ''} The water simulation does not use these records.</p>
+  <p><b>Groundwater.</b> ${esc(w.unit)} was rated “${esc(w.status)}” in ${w.assessment}: ${Math.round(w.stage_pct)}% of the yearly available groundwater was drawn (${w.extraction.toLocaleString('en-IN')} drawn against ${w.available.toLocaleString('en-IN')} available, in the units of the assessment). Newer assessments exist.</p>
+  <p class="small">${local.credits.map(credit).join(' ')}${official ? ` ${credit({ ...official, what: 'Official drains' })}` : ''}</p>`; $('aLocal').hidden = false;
+}
+async function loadLocal() {                    // optional: the game works without either file
+  const get = async f => { try { const r = await fetch(f); return r.ok ? await r.json() : null; } catch { return null; } };
+  const [a, b] = await Promise.all([get('data/local.json'), get('data/drains_kgis.json')]); if (!a) return;
+  local = a; official = b; setLocal(); aboutLocal(); if (L) drawKey(!$('cam').hidden && $('over').hidden);
 }
 function grid(x0, y0, w, h, step, sink) {        // vertices at cell centres
   const W = Math.floor((w - 1) / step) + 1, H = Math.floor((h - 1) / step) + 1, p = new Float32Array(W * H * 3), uv = new Float32Array(W * H * 2), ix = new Uint32Array((W - 1) * (H - 1) * 6); let k = 0;
@@ -96,7 +125,7 @@ function setWindow(w) {
   win = w; for (const o of [near, water]) if (o) { scene.remove(o); o.geometry.dispose(); }
   if (water) water.material.uniforms.d.value.dispose();
   const [x, y, W, H] = w, inside = (a, b) => a > x + 1 && b > y + 1 && a < x + W - 3 && b < y + H - 3;
-  if (ground) { scene.remove(ground); ground.geometry.dispose(); } ground = mesh(grid(0, 0, map.n, map.n, 2, inside), lam({ map: texture })); near = mesh(grid(x, y, W, H, 1), lam({ map: texture }));
+  if (ground) { scene.remove(ground); ground.geometry.dispose(); } ground = mesh(grid(0, 0, map.n, map.n, 2, inside), lam({ map: groundPicture() })); near = mesh(grid(x, y, W, H, 1), lam({ map: groundPicture() }));
   const g = near.geometry.clone(), uv = g.attributes.uv.array; for (let i = 0; i < W * H; i++) { uv[i * 2] = (i % W + .5) / W; uv[i * 2 + 1] = ((i / W | 0) + .5) / H; }
   const t = new THREE.DataTexture(new Float32Array(W * H), W, H, THREE.RedFormat, THREE.FloatType); t.needsUpdate = true;
   water = mesh(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, uniforms: { d: { value: t }, time: { value: 0 }, px: { value: new THREE.Vector2(1 / W, 1 / H) } },
@@ -214,10 +243,11 @@ const show = (...on) => { for (const i of ['menu', 'brief', 'plan', 'hud', 'why'
 let keyOn = store.get().key ?? innerWidth > 700;
 function drawKey(allowed) {
   $('key').hidden = !(keyOn && allowed && L); $('ky').setAttribute('aria-pressed', keyOn); if ($('key').hidden) return;
-  const blocked = L.clog > .5, seen = { drop: true, home: !!L.home, litter: blocked || L.tools.litter, inlet: !blocked };
+  const blocked = L.clog > .5, seen = { drop: true, home: !!L.home, litter: blocked || L.tools.litter, inlet: !blocked, lake: localOn && local, survey: localOn && official, line: localOn && official };
   $('keyRows').innerHTML = Object.entries(KEY).filter(([t]) => t in seen ? seen[t] : L.tools[t]).map(([t, [name, text, back, ink]]) => `<li><i style="background:${back};color:${ink}">${svg(t)}</i><span><b>${name}</b>${text}</span></li>`).join('');
 }
 $('ky').onclick = () => { keyOn = !keyOn; store.set({ key: keyOn }); drawKey(true); };
+$('lc').innerHTML = svg('lake'); $('lc').onclick = () => { localOn = !localOn; store.set({ local: localOn }); setLocal(); if (localOn && innerWidth > 700) { keyOn = true; store.set({ key: true }); } drawKey(true); };
 function menu() {
   phase = 'menu'; L = null; playing = false; me.postMessage({ type: 'pause' }); other.postMessage({ type: 'pause' }); decor.clear(); badges.clear(); marks.clear(); dropObj.visible = ring.visible = rain.visible = trail.visible = false; if (home) { home = null; drawBuildings(); } setDepth(new Float32Array(win[2] * win[3]));
   const s = store.get(), won = s.won || {}; $('cards').innerHTML = LEVELS.map(l => `<button data-l="${l.id}"><b>${l.title}</b><span>${l.theme}</span>${won[l.id] ? '<i>Done</i>' : ''}</button>`).join(''); show('menu'); Object.assign(cam, { tx: 1420, ty: 1330, td: 1150, te: .6 });
@@ -227,7 +257,7 @@ function open(id, keep) {
   L = LEVELS.find(l => l.id === id); phase = 'plan'; items = keep || []; guess = null; base = basePeak = null; mine = null; wantResults = false; flow = null; dropAt = L.drop.slice(); tool = Object.keys(L.tools)[0]; showPeak = false; playing = false; me.postMessage({ type: 'pause' });
   const h = L.home || null; if (h !== home) { home = h; drawBuildings(); }
   if (L.win) setWindow(L.win); else { win = null; freeWindow(); } redraw(); showDrop(); rain.visible = trail.visible = false;
-  $('bTitle').textContent = L.title; $('bText').textContent = L.brief; $('bGoal').textContent = L.goal; $('bHint').textContent = L.hint; $('gather').hidden = id === 'free'; $('gather').disabled = true; $('gather').textContent = 'Replaying last storm…'; $('gather').setAttribute('aria-pressed', false);
+  $('bTitle').textContent = L.title; $('bText').textContent = L.brief; $('bSrc').hidden = !L.source; if (L.source) $('bSrc').innerHTML = `Source: <a href="${esc(L.source.url)}" target="_blank" rel="noopener">${esc(L.source.text)}</a>`; $('bGoal').textContent = L.goal; $('bHint').textContent = L.hint; $('gather').hidden = id === 'free'; $('gather').disabled = true; $('gather').textContent = 'Replaying last storm…'; $('gather').setAttribute('aria-pressed', false);
   if (id !== 'free') other.postMessage({ type: 'start', win: L.win, rain: L.rain, clog: L.clog, items: [], drop: L.drop, land: LAND, end: END, quiet: true });
   $('guess').innerHTML = '<span>Where will it end up?</span>' + Object.entries(GUESS).filter(([k]) => k !== 'drain').map(([k, t]) => `<button data-g="${k}" aria-pressed="false">${t}</button>`).join('') + '<button class="go" id="start">Start the storm</button>'; $('guess').hidden = false;
   drawTools(); say(TOOL[tool][1]); show('brief', 'plan', 'cam'); const c = [(win[0] + win[2] / 2) * 3, (win[1] + win[3] / 2) * 3]; if (h) { const b = scenery.buildings[h - 1]; c[0] = b[1] / 10; c[1] = b[2] / 10; } Object.assign(cam, { tx: c[0], ty: c[1] + 20, td: h ? 330 : 470, te: .95, ta: .25, a: .25 });
@@ -259,7 +289,7 @@ const mins = t => `${t / 60 | 0}:${String(Math.floor(t % 60)).padStart(2, '0')}`
 function note(t, s) { if (story.length < 60) story.push([t, s]); }
 function frame(m) {
   $('hTime').textContent = mins(m.t); const p = m.drop; if (!p) { $('hSurf').textContent = 'the way down'; for (const i of ['hDepth', 'hSlope', 'hDist']) $(i).textContent = '–'; return; }
-  const street = map.names[map.road[cellAt(p.x, p.y)]]; dropObj.visible = true; for (let i = 0; i < p.trail.length; i += 2) steps.push([p.trail[i], p.trail[i + 1], p.depth]); if (!steps.length) steps.push([p.x, p.y, p.depth]); dropObj.pipe = p.state === 'pipe'; dropObj.v = [p.u, p.v]; if (!path.length) { at = steps[0].slice(); fall = calm ? 0 : 70; lastRoad = street; turn = { s: street, d: 0, t: 0 }; note(p.age, `Landed on ${street || SURF[p.surf]}.`); }
+  const street = map.names[map.road[cellAt(p.x, p.y)]]; dropObj.visible = true; for (let i = 0; i < p.trail.length; i += 2) steps.push([p.trail[i], p.trail[i + 1], p.depth]); if (!steps.length) steps.push([p.x, p.y, p.depth]); dropObj.pipe = p.state === 'pipe'; dropObj.v = [p.u, p.v]; if (!path.length) { at = steps[0].slice(); fall = calm ? 0 : 70; lastRoad = street; turn = { s: street, d: 0, t: 0 }; const ward = wardAt(steps[0][0], steps[0][1]); note(p.age, `Landed on ${street || SURF[p.surf]}${ward ? `, in ${ward.name} ward` : ''}.`); }
   if (!path.length) mark();
   $('hSpeed').textContent = p.speed.toFixed(1); $('hDepth').textContent = p.depth < .01 ? `${(p.depth * 1000).toFixed(0)} mm` : `${(p.depth * 100).toFixed(0)} cm`; $('hSlope').textContent = `${(p.slope * 100).toFixed(1)}%`; $('hDist').textContent = `${p.dist.toFixed(0)} m`; $('hSurf').textContent = p.state === 'pipe' ? 'a pipe' : street && p.surf === 1 ? street : SURF[p.surf];
   if (street && p.surf === 1 && p.state === 'flow') { if (street !== turn.s) turn = { s: street, d: p.dist, t: p.age }; if (street !== lastRoad && p.dist - turn.d > 18) { lastRoad = street; if (turn.d > 5) note(turn.t, `Turned into ${street}.`); } }
@@ -346,7 +376,7 @@ function ready() {
 (async () => {
   try {
     const get = async f => { const r = await fetch(f); if (!r.ok) throw new Error(f + ' ' + r.status); return r.json(); }, [m, s] = await Promise.all([get('data/terrain.json'), get('data/scene.json')]), N = m.n * m.n;
-    map = { n: m.n, dx: m.dx, names: m.names, stats: m.stats, z: Float32Array.from(new Uint16Array(bytes(m.z)), v => v / 200), surf: rle(m.surf, Uint8Array, N), road: rle(m.road, Uint8Array, N), bld: rle(m.bld, Uint16Array, N) }; scenery = s; paint();
+    map = { n: m.n, dx: m.dx, names: m.names, stats: m.stats, z: Float32Array.from(new Uint16Array(bytes(m.z)), v => v / 200), surf: rle(m.surf, Uint8Array, N), road: rle(m.road, Uint8Array, N), bld: rle(m.bld, Uint16Array, N) }; scenery = s; paint(); loadLocal();
     const send = { n: map.n, dx: map.dx, z: map.z, surf: map.surf, bld: map.bld }; other.postMessage({ type: 'map', map: send }); me.postMessage({ type: 'map', map: send });
   } catch (e) { $('load').textContent = 'The map could not be loaded. Check your connection and reload.'; console.error(e); }
 })();

@@ -23,6 +23,7 @@ Press `Ctrl+C` in the terminal to stop. Opening `index.html` directly as a file 
 ## Files
 - `web/sim.js`: physics only, also the worker. `web/levels.js`: levels and scoring. `web/game.js`: 3D scene and game flow.
 - `tools/build_terrain.py`: makes `web/data/` from GEM-15 and Overture Maps.
+- `tools/build_local.py`: makes `web/data/local.json` and `web/data/drains_kgis.json` from bharatlas.
 - `tests/`: `node --test tests/*.test.mjs`
 
 ## Terrain
@@ -32,6 +33,13 @@ Press `Ctrl+C` in the terminal to stop. Opening `index.html` directly as a file 
 - Kerbs (15 cm), drain depth (1.8 m, always running downhill) and street inlets are typical values, not surveyed. False pits deeper than 8 cm are filled.
 
 Place names on the map come from Overture (divisions, land use, water and main roads).
+
+## Local records
+From [bharatlas](https://bharatlas.com), for information only. The water simulation does not use them. The wave button beside the map shows the old lake and the drains.
+- Old lake: outline of Challaghatta Tank (59 ha), much of it a golf course today.
+- Wards: named in the story of the drop.
+- Groundwater: Bengaluru East drew 161% of its yearly available groundwater ([Central Ground Water Board, 2020 assessment](https://bharatlas.com/view/cgwb_gw_extraction)). Newer assessments exist.
+- Official drains: a guide only. Many differ from the drains in this game, and some cross the airport runway.
 
 ## Physics
 - 2D shallow water, local-inertial form (Bates, Horritt & Fewtrell 2010), Manning friction, rain, soaking by surface type.
@@ -50,5 +58,11 @@ Free play works anywhere GEM-15 has data (not China, Russia, Mongolia, Greenland
 ## Credits
 GEM-15, Google (CC BY 4.0). Overture Maps Foundation, © OpenStreetMap contributors (ODbL), with building outlines from Google Open Buildings and Microsoft. three.js (MIT).
 
+Local records via bharatlas: Central Water Commission, India-WRIS (CC0); OpenCity / Oorvani Foundation (CC0); Central Ground Water Board, via CoRE Stack (CC BY 4.0); K-GIS and KSRSAC, Government of Karnataka, KLCDA/EMPRI, OpenCity and India-WRIS (K-GIS terms, non-commercial).
+
 ## Licence
-The code is under the [MIT License](LICENSE). It does not cover the map data in `web/data/`, which is derived from the sources above and keeps their terms (CC BY 4.0 and ODbL). `web/three.min.js` is three.js, under its own MIT licence.
+The code is under the [MIT License](LICENSE). It does not cover the map data in `web/data/`, which is derived from the sources above and keeps their terms (CC BY 4.0, CC0 and ODbL).
+
+**`web/data/drains_kgis.json` is for non-commercial use only** (K-GIS terms). Delete it for commercial use; the game still works.
+
+`web/three.min.js` is three.js, under its own MIT licence.
