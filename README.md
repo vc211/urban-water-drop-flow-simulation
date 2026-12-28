@@ -3,7 +3,9 @@
 A 3D browser game. Follow one drop of rain through a real 2 km square of Bengaluru (Challaghatta valley, above Bellandur Lake), change what is in its way, and compare your storm with the same storm and no action.
 
 ## Run it
-You need Git, Python 3 and a modern browser. There is nothing to install or build.
+**Play online:** https://vc211.github.io/urban-water-drop-flow-simulation/
+
+To run it locally, you need Git, Python 3 and a modern browser. There is nothing to install or build.
 
 1. Clone the repository:
 
