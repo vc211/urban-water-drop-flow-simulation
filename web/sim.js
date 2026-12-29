@@ -126,21 +126,30 @@ class Sim {
     if (this.drop && this.drop.state !== 'done') this.moveDrop(dt);
     return dt;
   }
-  /* A covered drain carries water from its upstream mouth to its downstream mouth. The flow is the least of what the
+  /* Used for covered drains, and for the short passage below a road that crosses an open drain (t.road).
+   * A covered drain carries water from its upstream mouth to its downstream mouth. The flow is the least of what the
    * entrance lets in (weir, then orifice), what the box can carry (entrance loss and Manning friction) and the water there.
    * Water inside the tunnel and its travel time are not modelled. */
   flowTunnel(t, dt) {
     const { d, z, solid, dx, vol } = this, A = dx * dx, open = c => !solid[c]; t.q = 0;
     const into = t.into.filter(open), out = t.out.filter(open); if (!into.length || (!out.length && !t.leaves)) return;
-    let floor = Infinity, level = -Infinity, sum = 0; for (const c of into) { floor = Math.min(floor, z[c]); sum += d[c]; if (d[c] > DRY) level = Math.max(level, z[c] + d[c]); }
+    const bed = lowest(into, z), floor = z[bed], level = floor + d[bed]; let sum = 0; for (const c of into) sum += d[c];      // the channel, not a thin film on its bank
     let end = t.leaves ? t.bedOut : Infinity; for (const c of out) end = Math.min(end, z[c] + d[c]);
     const H = level - floor, head = level - end; if (!(H > DRY && head > 0)) return;
     const f = Math.min(H, t.height), a = t.width * f, R = a / (t.width + 2 * f);
     let Q = Math.min(1.7 * t.width * H ** 1.5, .6 * a * Math.sqrt(2 * G * H), a * Math.sqrt(2 * G * head / (1.5 + 2 * G * CONCRETE ** 2 * t.length / R ** (4 / 3))));
     for (const k of this.inlets) if (k.tunnel === t.id) Q -= k.q;           // street inlets use part of the same box
-    const V = Math.min(Math.max(0, Q) * dt, sum * A * .5); if (!V) return;
-    for (const c of into) d[c] -= V / A * d[c] / sum; for (const c of out) d[c] += V / A / out.length;
+    const even = out.length ? head * A / 2 * Math.min(into.filter(c => d[c] > DRY && z[c] + d[c] > end).length, out.filter(c => z[c] + d[c] < level).length) : Infinity;      // never past the point where both sides are level
+    const V = Math.min(Math.max(0, Q) * dt, sum * A * .5, even); if (!V) return;
+    for (const c of into) d[c] -= V / A * d[c] / sum; this.pour(out, V / A);
     if (!out.length) vol.edge += V; t.q = V / dt;
+  }
+  /* Add water to a few cells, given as metres of depth over one cell. The lowest water surface fills first, as in a basin. */
+  pour(cells, depth) {
+    const { d, z } = this, s = cells.slice().sort((a, b) => z[a] + d[a] - z[b] - d[b]), top = s.map(c => z[c] + d[c]);
+    for (let n = 1; n <= s.length && depth > 0; n++) {                       // the n lowest cells rise together to the next one
+      const rise = Math.min(depth / n, n < s.length ? top[n] - top[n - 1] : Infinity); for (let i = 0; i < n; i++) d[s[i]] += rise; depth -= rise * n;
+    }
   }
   run(seconds) { const end = this.t + seconds; while (this.t < end - 1e-9) this.step(Math.min(this.timestep(), end - this.t)); }
 
@@ -199,7 +208,7 @@ class Sim {
       while (go > 0 && p.leg < r.length) { const X = r[p.leg] - this.x0, Y = r[p.leg + 1] - this.y0, D = Math.hypot(X - p.x, Y - p.y); if (D <= go) { p.x = X; p.y = Y; p.leg += 2; go -= D; p.dist += D; } else { p.x += (X - p.x) * go / D; p.y += (Y - p.y) * go / D; p.dist += go; go = 0; } }
       if (!p.tunnel && p.leg > p.join) { p.tunnel = true; p.why = 'tunnel'; }
       if (p.x < 0 || p.y < 0 || p.x >= w * dx || p.y >= h * dx) return this.finish('edge');
-      if (p.leg >= r.length) { p.state = 'flow'; p.why = p.tunnel ? 'mouth' : 'outfall'; p.route = null; p.tunnel = false; } return;
+      if (p.leg >= r.length) { p.state = 'flow'; p.why = p.road ? 'drain' : p.tunnel ? 'mouth' : 'outfall'; p.route = null; p.tunnel = false; } return;
     }
     let i = this.cell(p.x, p.y); const was = p.speed, s = this.surf[i], H = this.d[i];
     const X = i % w, Y = i / w | 0;
@@ -210,11 +219,11 @@ class Sim {
     if (k && k.q > 0) {                              // the grate wins if it takes at least half the water passing here
       const by = Math.hypot(...this.cellVelocity(i)) * H * dx;
       if (k.q >= by * .5) {
-        Object.assign(p, { state: 'pipe', why: 'inlet', leg: 0, tunnel: false, join: k.join ?? Infinity, route: k.route || [(k.out % w + .5) * dx + this.x0, ((k.out / w | 0) + .5) * dx + this.y0] }); return;
+        Object.assign(p, { state: 'pipe', why: 'inlet', leg: 0, tunnel: false, road: false, join: k.join ?? Infinity, route: k.route || [(k.out % w + .5) * dx + this.x0, ((k.out / w | 0) + .5) * dx + this.y0] }); return;
       }
     }
     const t = this.tunnels.find(t => t.q > 0 && t.into.includes(i));
-    if (t) { Object.assign(p, { state: 'pipe', why: 'tunnel', leg: 0, tunnel: true, join: 0, route: t.route }); return; }
+    if (t) { Object.assign(p, { state: 'pipe', why: t.road ? 'bridge' : 'tunnel', leg: 0, tunnel: true, road: !!t.road, join: 0, route: t.route }); return; }
     const n = Math.max(1, Math.ceil(Math.hypot(p.u, p.v) * dt / (dx * .3))); let u = 0, v = 0, hit = '';
     for (let a = 0; a < n; a++) {
       [u, v] = this.velocity(p.x, p.y); const [u2, v2] = this.velocity(p.x + u * dt / n / 2, p.y + v * dt / n / 2);
@@ -316,7 +325,7 @@ function cutWindow(M, inlets, [x, y, w, h]) {
   const { n, dx } = M, cut = a => { const o = new a.constructor(w * h); for (let r = 0; r < h; r++) o.set(a.subarray((y + r) * n + x, (y + r) * n + x + w), r * w); return o; };
   const at = i => { const X = i % n - x, Y = (i / n | 0) - y; return X > 0 && Y > 0 && X < w - 1 && Y < h - 1 ? Y * w + X : -1; }, all = a => a.map(at).filter(i => i >= 0);
   const tunnels = (M.tunnels || []).map((t, id) => { const e = t.out.length ? lowest(t.out, M.z) : -1, out = all(t.out);
-    return { id, into: all(t.into), out, leaves: !out.length, bedOut: t.beds[1], width: t.width, height: t.height, length: t.length, q: 0, route: e < 0 ? t.line : [...t.line, (e % n + .5) * dx, ((e / n | 0) + .5) * dx] }; }).filter(t => t.into.length);
+    return { id, road: !!t.road, into: all(t.into), out, leaves: !out.length, bedOut: t.beds[1], width: t.width, height: t.height, length: t.length, q: 0, route: e < 0 ? t.line : [...t.line, (e % n + .5) * dx, ((e / n | 0) + .5) * dx] }; }).filter(t => t.into.length);
   return { w, h, dx, z: cut(M.z), surf: cut(M.surf), bld: cut(M.bld), x0: x * dx, y0: y * dx, tunnels,
     inlets: inlets.map(k => ({ ...k, cell: at(k.cell), out: at(k.out), q: 0 })).filter(k => k.cell >= 0 && (k.out >= 0 || k.tunnel !== undefined)) };
 }

@@ -32,7 +32,7 @@ const KEY = {
 };
 const svg = t => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${ICON[t]}"/></svg>`;
 const GUESS = { drain: 'Into a drain', leave: 'Out of the area', pond: 'Stuck in a puddle', soak: 'Into the soil', home: 'At a doorstep' };
-const WHY = { land: 'Splash. The drop joins the water already running here.', inlet: 'Down the inlet. It is now in the pipe to the nearest drain.', tunnel: 'In a covered drain, under the ground.', mouth: 'Out of the covered drain and back in the open.', outfall: 'Out of the pipe and into the open drain.', drain: 'In a storm water drain, heading for Bellandur Lake.', natural: 'In a natural drain. The rough earth bed slows it, and some water soaks in.', garden: 'In a rain garden. Plants slow it and the soil drinks.', pave: 'On soaking paving. Some water slips through the gaps.', pit: 'In a recharge pit, on its way to groundwater.',
+const WHY = { land: 'Splash. The drop joins the water already running here.', inlet: 'Down the inlet. It is now in the pipe to the nearest drain.', tunnel: 'In a covered drain, under the ground.', bridge: 'Under a road. The drain passes below it.', mouth: 'Out of the covered drain and back in the open.', outfall: 'Out of the pipe and into the open drain.', drain: 'In a storm water drain, heading for Bellandur Lake.', natural: 'In a natural drain. The rough earth bed slows it, and some water soaks in.', garden: 'In a rain garden. Plants slow it and the soil drinks.', pave: 'On soaking paving. Some water slips through the gaps.', pit: 'In a recharge pit, on its way to groundwater.',
   held: 'Held behind the crest. It waits for the water to rise.', over: 'The water is higher than the crest. Over it goes.', wall: 'A solid object blocks the way, so the water slides along it.', film: 'A thin film. Friction with the ground holds it back.', pool: 'Water is pooling here. The drop has to wait its turn.', fast: 'Speeding up: steeper ground or deeper water.', slow: 'Slowing down: flatter ground or rougher surface.', run: 'Running steadily downhill.' };
 const ENDS = { lake: ['The drop reached the lake', 'leave'], edge: ['The drop flowed on towards Bellandur Lake', 'leave'], soak: ['The drop soaked into the ground', 'soak'], pond: ['The drop is stuck in a puddle', 'pond'], home: ['The drop is standing at someone’s doorstep', 'home'], time: ['After 45 minutes the drop was still on its way', 'leave'] };
 const SURF = ['open ground', 'street', 'grass', 'storm water drain', 'lake', 'roof', 'rain garden', 'recharge pit', 'soaking paving', 'natural drain'];
@@ -71,7 +71,7 @@ function paint() {
   // drains are drawn last, so that roads do not hide them
   const e = document.createElement('canvas'); e.width = e.height = n; const eg = e.getContext('2d'), ei = eg.createImageData(n, n), rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), paints = { [DRAIN]: [...rgb(STORM_COLOUR), 255], [NATURAL]: [...rgb(NATURAL_COLOUR), 255] }; for (let i = 0; i < n * n; i++) if (isDrain(map.surf[i])) ei.data.set(paints[map.surf[i]], i * 4); eg.putImageData(ei, 0, 0); g.imageSmoothingEnabled = false; g.drawImage(e, 0, 0, S, S);
   // covered drains: a dashed line on the ground above them, and a dot at each open mouth
-  for (const t of map.tunnels) {
+  for (const t of map.tunnels) if (!t.road) {
     const p = t.line, own = [p[0], p[1]]; let far = 0;         // stop where it joins another covered drain, which draws the rest
     for (let i = 2; i < p.length && far < t.own - 1; i += 2) { far += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]); own.push(p[i], p[i + 1]); }
     for (const [style, wide] of [[COVERED_COLOUR, 3.4], [STORM_COLOUR, 1.8]]) {
@@ -269,7 +269,7 @@ const show = (...on) => { for (const i of ['menu', 'brief', 'plan', 'hud', 'why'
 let keyOn = store.get().key ?? innerWidth > 700;
 function drawKey(allowed) {
   $('key').hidden = !(keyOn && allowed && L); $('ky').setAttribute('aria-pressed', keyOn); if ($('key').hidden) return;
-  const blocked = L.clog > .5, seen = { drop: true, home: !!L.home, litter: blocked || L.tools.litter, inlet: !blocked, natural: true, storm: true, covered: map.tunnels.length > 0, lake: localOn && local, survey: localOn && official, line: localOn && official };
+  const blocked = L.clog > .5, seen = { drop: true, home: !!L.home, litter: blocked || L.tools.litter, inlet: !blocked, natural: true, storm: true, covered: map.tunnels.some(t => !t.road), lake: localOn && local, survey: localOn && official, line: localOn && official };
   $('keyRows').innerHTML = Object.entries(KEY).filter(([t]) => t in seen ? seen[t] : L.tools[t]).map(([t, [name, text, back, ink]]) => `<li><i style="background:${back};color:${ink}">${svg(t)}</i><span><b>${name}</b>${text}</span></li>`).join('');
 }
 $('ky').onclick = () => { keyOn = !keyOn; store.set({ key: keyOn }); drawKey(true); };
@@ -317,10 +317,10 @@ function frame(m) {
   $('hTime').textContent = mins(m.t); const p = m.drop; if (!p) { $('hSurf').textContent = 'the way down'; for (const i of ['hDepth', 'hSlope', 'hDist']) $(i).textContent = '–'; return; }
   const street = map.names[map.road[cellAt(p.x, p.y)]]; dropObj.visible = true; for (let i = 0; i < p.trail.length; i += 2) steps.push([p.trail[i], p.trail[i + 1], p.depth]); if (!steps.length) steps.push([p.x, p.y, p.depth]); dropObj.pipe = p.state === 'pipe'; dropObj.v = [p.u, p.v]; if (!path.length) { at = steps[0].slice(); fall = calm ? 0 : 70; lastRoad = street; turn = { s: street, d: 0, t: 0 }; const ward = wardAt(steps[0][0], steps[0][1]); note(p.age, `Landed on ${street || SURF[p.surf]}${ward ? `, in ${ward.name} ward` : ''}.`); }
   if (!path.length) mark();
-  $('hSpeed').textContent = p.speed.toFixed(1); $('hDepth').textContent = p.depth < .01 ? `${(p.depth * 1000).toFixed(0)} mm` : `${(p.depth * 100).toFixed(0)} cm`; $('hSlope').textContent = `${(p.slope * 100).toFixed(1)}%`; $('hDist').textContent = `${p.dist.toFixed(0)} m`; $('hSurf').textContent = p.tunnel ? 'a covered drain' : p.state === 'pipe' ? 'a pipe' : street && p.surf === 1 ? street : SURF[p.surf];
+  $('hSpeed').textContent = p.speed.toFixed(1); $('hDepth').textContent = p.depth < .01 ? `${(p.depth * 1000).toFixed(0)} mm` : `${(p.depth * 100).toFixed(0)} cm`; $('hSlope').textContent = `${(p.slope * 100).toFixed(1)}%`; $('hDist').textContent = `${p.dist.toFixed(0)} m`; $('hSurf').textContent = p.tunnel ? (p.road ? 'the drain under a road' : 'a covered drain') : p.state === 'pipe' ? 'a pipe' : street && p.surf === 1 ? street : SURF[p.surf];
   if (street && p.surf === 1 && p.state === 'flow') { if (street !== turn.s) turn = { s: street, d: p.dist, t: p.age }; if (street !== lastRoad && p.dist - turn.d > 18) { lastRoad = street; if (turn.d > 5) note(turn.t, `Turned into ${street}.`); } }
   const now = performance.now(); if (p.why !== lastWhy && (now - whyAt > 1400 || ['inlet', 'tunnel', 'mouth', 'held', 'over', 'garden', 'pit'].includes(p.why))) { lastWhy = p.why; whyAt = now; $('why').textContent = WHY[p.why] || ''; if (['inlet', 'tunnel', 'mouth', 'outfall', 'held', 'over', 'garden', 'pave', 'pit', 'pool'].includes(p.why)) { const s = WHY[p.why]; if (!story.slice(-3).some(a => a[1] === s)) note(p.age, s); } }
-  if (p.tunnel) entered.add('covered drain'); else if (p.state === 'flow' && isDrain(p.surf)) entered.add(SURF[p.surf]); else if (p.why === 'inlet') entered.add('street inlet');
+  if (p.tunnel) { if (!p.road) entered.add('covered drain'); } else if (p.state === 'flow' && isDrain(p.surf)) entered.add(SURF[p.surf]); else if (p.why === 'inlet') entered.add('street inlet');
   if (p.state === 'done' && !mine && L.id !== 'free') { $('why').textContent = `${ENDS[p.end][0]}. The rest of the storm is running.`; } dropObj.end = p;
 }
 function finish() {

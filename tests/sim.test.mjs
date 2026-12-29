@@ -68,6 +68,10 @@ test('a covered drain conserves water, stays within its capacity and stops when 
   while (s.t < 3000) { s.step(); top = Math.max(top, s.tunnels[0].q); } near(total(), start, 1e-9, 'water'); assert.ok(top > .5 && top <= 3.6 * 1.8 * Math.sqrt(2 * 9.81 * 3 / 1.5), `flow ${top}`);
   const f = basins(); for (let i = 0; i < 200; i++) f.d[i] = i % 40 < 15 ? 1 : i % 40 < 25 ? 0 : 2; f.run(60); assert.equal(f.tunnels[0].q, 0); near(f.d[2 * 40 + 14], 1, 1e-6, 'level');
 });
+test('water from a covered drain fills the lowest part of the mouth first', () => {
+  const s = basins({ out: [2 * 40 + 25, 2 * 40 + 26, 2 * 40 + 27] }), [a, b, c] = s.tunnels[0].out; s.z[a] = 0; s.z[b] = .5; s.z[c] = 2;
+  s.pour([a, b, c], .4); near(s.d[a], .4, 1e-9, 'lowest cell'); assert.equal(s.d[b], 0); s.pour([a, b, c], .5); near(s.d[a], .7, 1e-9, 'level'); near(s.d[b], .2, 1e-6, 'level'); assert.equal(s.d[c], 0);
+});
 test('water leaves the area when the far mouth is outside the window', () => {
   const s = basins({ out: [], leaves: true }); for (let i = 0; i < 200; i++) if (i % 40 < 15) s.d[i] = 1; s.run(300); assert.ok(s.vol.edge > 10); near(s.vol.edge + s.d.reduce((a, b) => a + b, 0) * 9, 75 * 9, 1e-9, 'water');
 });

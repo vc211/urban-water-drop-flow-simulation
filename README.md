@@ -52,6 +52,12 @@ The type comes from the Overture Maps `class` tag. The rule is in `tools/build_t
 ## Runway and taxiways
 The lines and aprons come from Overture Maps (OpenStreetMap). Taxiway widths are mapped. The runway width, 61 m (200 ft), is from [OurAirports](https://ourairports.com/airports/VOBG/). They are only drawn: the water treats them as open ground, which soaks up more rain than real tarmac. Painted markings are simplified. Building outlines that lie mostly on a runway or taxiway are left out as false detections (three here). So are outlines within 20 m of a runway edge (two here); whether those two are real is not known.
 
+## Roads over open drains
+Where a road crosses an open drain, the road is level and the drain passes below it. The crossings come from the mapped lines; the decks are not surveyed.
+- The deck height is carried across from the road on both sides.
+- The passage below is as wide as the drain, so the road does not hold the water back.
+- Lanes that stop at a drain without crossing it have no deck.
+
 ## Covered drains
 Seven stretches of drain are tagged `tunnel` in OpenStreetMap, including C103 under the HAL Airport runway. They were mapped by volunteers, not surveyed.
 - The ground above keeps its normal height and surface. The dashed line on the map shows the route, and the dots show the open mouths.

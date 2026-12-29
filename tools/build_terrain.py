@@ -188,7 +188,36 @@ def longest(g): return max(shapely.get_parts(g), key=lambda q: q.length)
 hidden = [(r, longest(g.intersection(box))) for r, g in water if g in lines and is_tunnel(r) and r["class"] in STREAMS | STORM_DRAINS]
 in_open = burn([g.buffer(1.8) for r, g in water if g in lines and not is_tunnel(r)], True) > 0          # an open drain that crosses stays open
 covered = drain & (burn([g.buffer(1.8) for _, g in hidden], True) > 0) & ~in_open
-full, drain = drain, drain & ~covered; wet = drain | lake
+full, drain = drain, drain & ~covered
+
+# ---------- roads over open drains: a level deck, with the drain passing below at its full width ----------
+def grow(mask, k): return nd.binary_dilation(mask, np.ones((3, 3)), iterations=k)
+wide = burn([g.buffer(w / 2 + 1.5) for _, g, w in carriage]) > 0           # carriageway and shoulder
+lab, k = nd.label(wide & drain, np.ones((3, 3))); decks, before = [], drain.copy()
+for c in range(1, k + 1):
+    over = lab == c; ring = grow(over, 1) & ~over
+    banks = nd.label(ring & road & ~before, np.ones((3, 3)))[1]             # road on both sides, or only on one
+    pieces = nd.label(grow(over, 6) & before & ~over)[0]; sides = [p for p in np.unique(pieces[ring & before]) if p]
+    if banks > 1 and len(sides) > 1:
+        ends = grow(over, 5) & road & ~before; ei, ej = np.where(ends)      # deck height: carried across from the road on both sides
+        for i, j in zip(*np.where(over)): q = 1 / np.hypot(ei - i, ej - j) ** 2; z[i, j] = (q * z[ei, ej]).sum() / q.sum()
+        decks.append((over, ring, pieces, sides)); drain &= ~over
+    elif len(sides) == 1: drain &= ~(over & road)                          # a road beside the drain keeps its edge
+crossings = []
+for over, ring, pieces, sides in decks:
+    mouth = {p: [(int(a), int(b)) for a, b in zip(*np.where(ring & drain & (pieces == p)))] for p in sides}
+    mouth = {p: m for p, m in mouth.items() if m}
+    if len(mouth) < 2: continue
+    down = min(mouth, key=lambda p: min(dist[c] for c in mouth[p]))          # the side nearest the outlet, along the drains
+    for p in mouth:
+        if p == down: continue
+        u, d = min(((a, b) for a in mouth[p] for b in mouth[down]), key=lambda s: np.hypot(s[0][0] - s[1][0], s[0][1] - s[1][1]))
+        close = lambda cells, c: [q for q in cells if np.hypot(q[0] - c[0], q[1] - c[1]) * DX <= 15]
+        into, out = close(mouth[p], u), close(mouth[down], d); u, d = (min(m, key=lambda c: bed[c]) for m in (into, out))
+        crossings.append(dict(into=into, out=out, beds=[bed[u], bed[d]], width=DX * min(len(into), len(out)), height=max(DRAIN_DEPTH, float(np.median(z[over]) - bed[u]) - .3),
+                              path=shapely.LineString([(cx[j], cy[i]) for i, j in (u, d)])))
+wet = drain | lake
+print("roads over open drains:", len(decks), "decks,", len(crossings), "passages below")
 
 def cell_of(p): return min(N - 1, max(0, int((Y1 - p[1]) // DX))), min(N - 1, max(0, int((p[0] - X0) // DX)))
 def around(p, mask, reach=6):                              # cells of the mask within reach of a point
@@ -267,6 +296,8 @@ flat = lambda cs: [i * N + j for i, j in cs]
 tunnels = [dict(name=t["name"], width=TUNNEL_W, height=TUNNEL_H, own=t["own"], length=round(t["path"].length), beds=[round(float(b) - base, 2) for b in t["beds"]],
                 line=np.round([[x - X0, Y1 - y] for x, y in t["path"].coords], 1).ravel().tolist(),
                 cells=flat(t["cells"]), into=flat(t["into"]), out=flat(t["out"])) for t in tunnels]
+tunnels += [dict(name="", road=True, width=t["width"], height=round(t["height"], 1), own=round(t["path"].length), length=round(t["path"].length), beds=[round(float(b) - base, 2) for b in t["beds"]],
+                 line=np.round([[x - X0, Y1 - y] for x, y in t["path"].coords], 1).ravel().tolist(), cells=[], into=flat(t["into"]), out=flat(t["out"])) for t in crossings]
 json.dump(dict(name=A.name, n=N, dx=DX, base=base, centre=[round(lon, 5), round(lat, 5)], cell=cell, x0=X0, y1=Y1, stats=stats, names=names, tunnels=tunnels, airfield=airfield,
                z=b64(np.round((zz - base) * 200).astype("<u2")), surf=rle(surf), road=rle(name), bld=rle(bid.astype("<u2"))),
           open(out / "terrain.json", "w"))

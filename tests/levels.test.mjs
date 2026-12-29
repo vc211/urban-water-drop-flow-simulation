@@ -22,12 +22,21 @@ test('natural drains are on the map, but not inside a level', () => {
   assert.ok(count([0, 0, n, n]) > 500); assert.ok(surf.includes(S.DRAIN)); for (const l of D.LEVELS) if (l.win) assert.equal(count(l.win), 0, l.id);
 });
 test('covered drains run downhill under normal ground, also below the airport runway', () => {
-  assert.equal(m.tunnels.length, 7); assert.ok(!S.isDrain(surf[(959 / 3 | 0) * n + (1142 / 3 | 0)]));
-  for (const t of m.tunnels) { assert.ok(t.beds[0] > t.beds[1], t.name); assert.ok(t.out.length && t.out.every(i => S.isDrain(surf[i])) && t.into.every(i => S.isDrain(surf[i])), 'mouths are open'); assert.ok(t.cells.filter(i => S.isDrain(surf[i])).length <= 8, 'the rest is covered'); }
+  const covered = m.tunnels.filter(t => !t.road); assert.equal(covered.length, 7); assert.ok(!S.isDrain(surf[(959 / 3 | 0) * n + (1142 / 3 | 0)]));
+  for (const t of covered) { assert.ok(t.beds[0] > t.beds[1], t.name); assert.ok(t.out.length && t.out.every(i => S.isDrain(surf[i])) && t.into.every(i => S.isDrain(surf[i])), 'mouths are open'); assert.ok(t.cells.filter(i => S.isDrain(surf[i])).length <= 8, 'the rest is covered'); }
 });
 test('the runway is on the map and the C103 covered drain crosses below it', () => {
   const [, wide, ...r] = m.airfield.find(a => a[0] === 'runway'), t = m.tunnels.find(t => t.name === 'C103' && t.beds[0] < 4.5), side = i => Math.sign((r[2] - r[0]) * (t.line.at(i + 1) - r[1]) - (r[3] - r[1]) * (t.line.at(i) - r[0]));
   assert.equal(wide, 61); assert.notEqual(side(0), side(-2)); assert.equal(m.airfield.filter(a => a[0] === 'taxiway').length, 8);
+});
+test('a road that crosses an open drain is level, with the drain passing below', () => {
+  const scene = JSON.parse(fs.readFileSync(new URL('../web/data/scene.json', import.meta.url))), size = n * 3, bad = [];
+  for (const [, , ...r] of scene.roads) {                    // walk along each road; a gap has road surface on both sides of a drain
+    const run = []; for (let i = 0; i < r.length - 2; i += 2) { const L = Math.hypot(r[i + 2] - r[i], r[i + 3] - r[i + 1]); for (let s = 0; s < L; s++) { const x = r[i] + (r[i + 2] - r[i]) * s / L, y = r[i + 1] + (r[i + 3] - r[i + 1]) * s / L; if (x >= 0 && y >= 0 && x < size && y < size) run.push([S.isDrain(surf[(y / 3 | 0) * n + (x / 3 | 0)]) ? 'D' : 'r', x, y]); } }
+    const line = run.map(a => a[0]).join(''); for (const g of line.matchAll(/(?<=r)D{2,}(?=r)/g)) bad.push(run[g.index].slice(1).map(Math.round));
+  }
+  assert.deepEqual(bad, []);
+  const road = m.tunnels.filter(t => t.road); assert.ok(road.length >= 5); for (const t of road) { assert.ok(t.beds[0] >= t.beds[1], `${t.line}`); assert.ok(t.into.length && t.out.length && [...t.into, ...t.out].every(i => S.isDrain(surf[i]))); }
 });
 test('no building stands on the runway or within 15 m of it', () => {
   const [, wide, ...line] = m.airfield.find(a => a[0] === 'runway'), r = [...line.slice(0, 2), ...line.slice(-2)], L = Math.hypot(r[2] - r[0], r[3] - r[1]); let on = 0, cells = 0;
